@@ -1,0 +1,124 @@
+project(
+    'uwuwm',
+    ['cpp', 'c'],
+    version: '0.1',
+    default_options: ['cpp_std=c++23', 'warning_level=2'],
+)
+
+sources = [
+    'src/main.cpp',
+    'src/backend/backend.cpp',
+]
+includes = [include_directories('include')]
+
+# Meson tries each name in order until one resolves — covers the
+# CachyOS/AUR-style wlroots0.N packages as well as Arch official's bare
+# `wlroots`. Add/reorder entries to match what `pkg-config --list-all |
+# grep wlroots` actually shows on your system.
+wlroots = dependency(
+    ['wlroots-0.21', 'wlroots-0.20', 'wlroots0.21', 'wlroots0.20', 'wlroots'],
+)
+wayland_server = dependency('wayland-server')
+xkbcommon = dependency('xkbcommon')
+
+# --- C++ compatibility shim for two wlroots headers ----------------------
+# wlr/render/color.h and wlr/types/wlr_scene.h declare a few functions
+# using C99's "static array size" parameter syntax, e.g.:
+#   struct wlr_color_transform *wlr_color_transform_init_matrix(
+#       const float matrix[static 9]);
+# That syntax never parses in C++, any standard — it's not an extern "C"
+# or compiler-flag issue. `static` there is purely an optional hint with
+# no effect on the resulting pointer type or ABI, so we generate
+# byte-identical copies with `static ` stripped from the array brackets
+# and put that directory ahead of the real wlroots include path.
+
+# CONFIRM this is still needed against your installed wlroots version
+# before trusting it — this was true for one specific checkout, not a
+# permanent wlroots property. If wlroots has since fixed this upstream,
+# delete this whole section and just use `wlroots` directly below.
+# `dep.get_variable(pkgconfig: 'includedir')` is a trap here: it returns
+# the package's generic autoconf-style `includedir` variable (usually
+# just /usr/include), which is NOT the same as the versioned path
+# (/usr/include/wlroots-0.20/...) that only shows up inside the
+# package's `Cflags:` line. Query the real `-I` flags directly instead.
+wlroots_pcnames = [
+    'wlroots-0.21',
+    'wlroots-0.20',
+    'wlroots0.21',
+    'wlroots0.20',
+    'wlroots',
+]
+wlroots_pcname = ''
+foreach name : wlroots_pcnames
+    if wlroots_pcname == '' and run_command(
+        'pkg-config',
+        '--exists',
+        name,
+        check: false,
+    ).returncode() == 0
+        wlroots_pcname = name
+    endif
+endforeach
+if wlroots_pcname == ''
+    error(
+        'could not determine the wlroots pkg-config name for the header-compat shim',
+    )
+endif
+
+incflags = run_command(
+    'pkg-config',
+    '--cflags-only-I',
+    wlroots_pcname,
+    check: true,
+).stdout().strip().split(
+    ' ',
+)
+wlroots_incdirs = []
+foreach flag : incflags
+    if flag != '' and flag.startswith('-I')
+        wlroots_incdirs += flag.substring(2)
+    endif
+endforeach
+
+compat_dir = meson.current_build_dir() / 'wlroots-cxx-compat'
+compat_relpaths = ['wlr/render/color.h', 'wlr/types/wlr_scene.h']
+
+run_command('mkdir', '-p', compat_dir / 'wlr/render', check: true)
+run_command('mkdir', '-p', compat_dir / 'wlr/types', check: true)
+
+foreach relpath : compat_relpaths
+    src = ''
+    foreach incdir : wlroots_incdirs
+        candidate = incdir / relpath
+        if src == '' and run_command('test', '-f', candidate, check: false).returncode() == 0
+            src = candidate
+        endif
+    endforeach
+    if src == ''
+        error(
+            'could not locate @0@ under any of @1@ — check pkg-config --cflags @2@'.format(
+                relpath,
+                wlroots_incdirs,
+                wlroots_pcname,
+            ),
+        )
+    endif
+    dst = compat_dir / relpath
+    run_command(
+        'sh',
+        '-c',
+        'sed -E \'s/\[static ([0-9]+)\]/[\\1]/g\' "$1" > "$2"',
+        'sed-compat',
+        src,
+        dst,
+        check: true,
+    )
+endforeach
+
+executable(
+    'uwuwm',
+    sources,
+    include_directories: includes,
+    dependencies: [wlroots, wayland_server, xkbcommon],
+    cpp_args: ['-I' + compat_dir, '-DWLR_USE_UNSTABLE'],
+)
