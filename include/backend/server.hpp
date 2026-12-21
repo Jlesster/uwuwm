@@ -1,24 +1,54 @@
 #pragma once
+#include "backend/output.hpp"
+#include "input/seat.hpp"
+#include "shell/shell.hpp"
 #include "wayland/wayland_headers.hpp"
 
-class Server {
-public:
-    Server();
-    ~Server();
+#include <memory>
+#include <vector>
 
-    void run();
-    void cleanup();
+namespace uwuwm {
+class UwUCore {
+public:
+	~UwUCore();
+
+	bool init();
+	void run();
+	void cleanup();
+
+	static void handle_new_output(wl_listener* listener, void* data);
+	static void handle_frame(wl_listener* listener, void* data);
+	static void handle_destroy(wl_listener* listener, void* data);
+	static void handle_request_state(wl_listener* listener, void* data);
+	bool handle_keybind(uint32_t mods, xkb_keysym_t sym);
 
 private:
-    wl_display*     display_;
-    wlr_backend*    backend_;
-    wlr_renderer*   renderer_;
-    wlr_compositor* compositor_;
-    wlr_scene*      scene_;
-    wlr_allocator*  allocator_;
-    wl_event_loop*  event_loop_;
-    wlr_session*    session_ = nullptr;
+	wl_display* display_ = nullptr;
+	wl_event_loop* event_loop_ = nullptr;
 
-    const char* SOCKET_NAME;
-    int         SOCKET;
+	wlr_backend* backend_ = nullptr;
+	wlr_renderer* renderer_ = nullptr;
+	wlr_allocator* allocator_ = nullptr;
+	wlr_compositor* compositor_ = nullptr;
+	wlr_scene* scene_ = nullptr;
+	wlr_scene_output_layout* scene_layout_ = nullptr;
+	wlr_session* session_ = nullptr;
+
+	wlr_output_layout* output_layout_ = nullptr;
+	Listener new_output_{};
+
+	void update_area();
+
+	std::vector<std::unique_ptr<Output>> outputs_{};
+	std::unique_ptr<input::Seat> seat_;
+	std::unique_ptr<shell::Shell> shell_;
+
+	// std::vector<Client>    clients_;
+	// std::vector<Workspace> workspaces_;
+
+	// LayoutManager layouts_;
+
+	const char* SOCKET_NAME = "";
+	int SOCKET = -1;
 };
+}  // namespace uwuwm

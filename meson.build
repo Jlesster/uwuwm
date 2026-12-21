@@ -1,22 +1,29 @@
 project(
-    'uwuwm',
-    ['cpp', 'c'],
-    version: '0.1',
-    default_options: ['cpp_std=c++23', 'warning_level=2'],
+  'uwuwm',
+  ['cpp', 'c'],
+  version: '0.1',
+  default_options: ['cpp_std=c++23', 'warning_level=2'],
 )
 
 sources = [
-    'src/main.cpp',
-    'src/backend/backend.cpp',
+  'src/main.cpp',
+  'src/input/input.cpp',
+  'src/input/cursor.cpp',
+  'src/input/seat.cpp',
+  'src/shell/client.cpp',
+  'src/shell/popup.cpp',
+  'src/shell/layout.cpp',
+  'src/shell/shell.cpp',
+  'src/backend/server.cpp',
 ]
-includes = [include_directories('include')]
+includes = [include_directories('include/')]
 
 # Meson tries each name in order until one resolves — covers the
 # CachyOS/AUR-style wlroots0.N packages as well as Arch official's bare
 # `wlroots`. Add/reorder entries to match what `pkg-config --list-all |
 # grep wlroots` actually shows on your system.
 wlroots = dependency(
-    ['wlroots-0.21', 'wlroots-0.20', 'wlroots0.21', 'wlroots0.20', 'wlroots'],
+  ['wlroots-0.21', 'wlroots-0.20', 'wlroots0.21', 'wlroots0.20', 'wlroots'],
 )
 wayland_server = dependency('wayland-server')
 xkbcommon = dependency('xkbcommon')
@@ -42,42 +49,40 @@ xkbcommon = dependency('xkbcommon')
 # (/usr/include/wlroots-0.20/...) that only shows up inside the
 # package's `Cflags:` line. Query the real `-I` flags directly instead.
 wlroots_pcnames = [
-    'wlroots-0.21',
-    'wlroots-0.20',
-    'wlroots0.21',
-    'wlroots0.20',
-    'wlroots',
+  'wlroots-0.21',
+  'wlroots-0.20',
+  'wlroots0.21',
+  'wlroots0.20',
+  'wlroots',
 ]
 wlroots_pcname = ''
 foreach name : wlroots_pcnames
-    if wlroots_pcname == '' and run_command(
-        'pkg-config',
-        '--exists',
-        name,
-        check: false,
-    ).returncode() == 0
-        wlroots_pcname = name
-    endif
+  if wlroots_pcname == '' and run_command(
+    'pkg-config',
+    '--exists', name,
+    check: false,
+  ).returncode() == 0
+    wlroots_pcname = name
+  endif
 endforeach
 if wlroots_pcname == ''
-    error(
-        'could not determine the wlroots pkg-config name for the header-compat shim',
-    )
+  error(
+    'could not determine the wlroots pkg-config name for the header-compat shim',
+  )
 endif
 
 incflags = run_command(
-    'pkg-config',
-    '--cflags-only-I',
-    wlroots_pcname,
-    check: true,
+  'pkg-config',
+  '--cflags-only-I', wlroots_pcname,
+  check: true,
 ).stdout().strip().split(
-    ' ',
+  ' ',
 )
 wlroots_incdirs = []
 foreach flag : incflags
-    if flag != '' and flag.startswith('-I')
-        wlroots_incdirs += flag.substring(2)
-    endif
+  if flag != '' and flag.startswith('-I')
+    wlroots_incdirs += flag.substring(2)
+  endif
 endforeach
 
 compat_dir = meson.current_build_dir() / 'wlroots-cxx-compat'
@@ -87,38 +92,37 @@ run_command('mkdir', '-p', compat_dir / 'wlr/render', check: true)
 run_command('mkdir', '-p', compat_dir / 'wlr/types', check: true)
 
 foreach relpath : compat_relpaths
-    src = ''
-    foreach incdir : wlroots_incdirs
-        candidate = incdir / relpath
-        if src == '' and run_command('test', '-f', candidate, check: false).returncode() == 0
-            src = candidate
-        endif
-    endforeach
-    if src == ''
-        error(
-            'could not locate @0@ under any of @1@ — check pkg-config --cflags @2@'.format(
-                relpath,
-                wlroots_incdirs,
-                wlroots_pcname,
-            ),
-        )
+  src = ''
+  foreach incdir : wlroots_incdirs
+    candidate = incdir / relpath
+    if src == '' and run_command('test', '-f', candidate, check: false).returncode() == 0
+      src = candidate
     endif
-    dst = compat_dir / relpath
-    run_command(
-        'sh',
-        '-c',
-        'sed -E \'s/\[static ([0-9]+)\]/[\\1]/g\' "$1" > "$2"',
-        'sed-compat',
-        src,
-        dst,
-        check: true,
+  endforeach
+  if src == ''
+    error(
+      'could not locate @0@ under any of @1@ — check pkg-config --cflags @2@'.format(
+        relpath,
+        wlroots_incdirs,
+        wlroots_pcname,
+      ),
     )
+  endif
+  dst = compat_dir / relpath
+  run_command(
+    'sh',
+    '-c', 'sed -E \'s/\[static ([0-9]+)\]/[\\1]/g\' "$1" > "$2"',
+    'sed-compat',
+    src,
+    dst,
+    check: true,
+  )
 endforeach
 
 executable(
-    'uwuwm',
-    sources,
-    include_directories: includes,
-    dependencies: [wlroots, wayland_server, xkbcommon],
-    cpp_args: ['-I' + compat_dir, '-DWLR_USE_UNSTABLE'],
+  'uwuwm',
+  sources,
+  include_directories: includes,
+  dependencies: [wlroots, wayland_server, xkbcommon],
+  cpp_args: ['-I' + compat_dir, '-DWLR_USE_UNSTABLE'],
 )
