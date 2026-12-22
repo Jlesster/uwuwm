@@ -98,22 +98,29 @@ void Cursor::handle_button(wl_listener* listener, void* data) {
 
 	if(ev->state == WL_POINTER_BUTTON_STATE_PRESSED) {
 		auto hit = self->owner_->hit_test(self->cursor_->x, self->cursor_->y);
-		if(hit.client) self->owner_->focus(hit.client);
+
+		wlr_layer_surface_v1* layer =
+			hit.surface ? wlr_layer_surface_v1_try_from_wlr_surface(
+							  wlr_surface_get_root_surface(hit.surface))
+						: nullptr;
+		if(layer && layer->current.keyboard_interactive)
+			self->owner_->focus_layer(layer);
+		if(hit.client) {
+			self->owner_->blur_layer_on_demand();
+			self->owner_->focus(hit.client);
+		}
 
 		wlr_keyboard* kb = wlr_seat_get_keyboard(self->owner_->wlr());
 		const uint32_t mods = kb ? wlr_keyboard_get_modifiers(kb) : 0;
-		if(hit.client && (mods & WLR_MODIFIER_ALT) &&
-		   (ev->button == BTN_LEFT || ev->button == BTN_RIGHT)) {
-			self->begin_grab(
-				hit.client, ev->button == BTN_LEFT ? Grab::Move : Grab::Resize);
+		if(hit.client &&
+		   self->owner_->handle_mousebind(mods, ev->button, hit.client))
 			return;
-		}
 	}
 	wlr_seat_pointer_notify_button(
 		self->owner_->wlr(), ev->time_msec, ev->button, ev->state);
 }
 
-void Cursor::begin_grab(shell::Client* c, Grab mode) {
+void Cursor::begin_grab(shell::Client* c, Grab mode, uint32_t edges) {
 	shell::Shell* shell = owner_->shell();
 	if(!shell || c->fullscreen()) return;
 	if(!c->floating()) shell->set_floating(c, true);
@@ -125,10 +132,13 @@ void Cursor::begin_grab(shell::Client* c, Grab mode) {
 	grab_box_ = c->box();
 	grab_edges_ = 0;
 	if(mode == Grab::Resize) {
-		const double mx = grab_box_.x + grab_box_.w / 2.0;
-		const double my = grab_box_.y + grab_box_.h / 2.0;
-		grab_edges_ = (cursor_->x < mx ? WLR_EDGE_LEFT : WLR_EDGE_RIGHT) |
-					  (cursor_->y < my ? WLR_EDGE_TOP : WLR_EDGE_BOTTOM);
+		if(edges) grab_edges_ = edges;
+		else {
+			const double mx = grab_box_.x + grab_box_.w / 2.0;
+			const double my = grab_box_.y + grab_box_.h / 2.0;
+			grab_edges_ = (cursor_->x < mx ? WLR_EDGE_LEFT : WLR_EDGE_RIGHT) |
+						  (cursor_->y < my ? WLR_EDGE_TOP : WLR_EDGE_BOTTOM);
+		}
 	}
 	wlr_seat_pointer_clear_focus(owner_->wlr());
 }
@@ -144,20 +154,22 @@ void Cursor::update_grab() {
 
 	constexpr int kMinW = 120, kMinH = 80;
 	shell::Rect b = grab_box_;
-	if(grab_edges_ & WLR_EDGE_LEFT) {
-		b.w = std::max(kMinW, grab_box_.x - dx);
-		b.x = grab_box_.x + grab_box_.w - b.w;
-	}
-	if(grab_edges_ & WLR_EDGE_RIGHT) b.w = std::max(kMinW, grab_box_.w + dx);
-	if(grab_edges_ & WLR_EDGE_TOP) {
-		b.h = std::max(kMinH, grab_box_.h - dy);
-		b.y = grab_box_.y + grab_box_.h - b.h;
-	}
-	if(grab_edges_ & WLR_EDGE_BOTTOM) b.h = std::max(kMinH, grab_box_.h + dy);
+	if(grab_edges_ & WLR_EDGE_LEFT) b.w = grab_box_.w - dx;
+	if(grab_edges_ & WLR_EDGE_RIGHT) b.w = grab_box_.w + dx;
+	if(grab_edges_ & WLR_EDGE_TOP) b.h = grab_box_.h - dy;
+	if(grab_edges_ & WLR_EDGE_BOTTOM) b.h = grab_box_.h + dy;
+
+	b.w = std::max(b.w, kMinW);
+	b.h = std::max(b.h, kMinH);
+	b = grab_client_->constrain(b);
+
+	if(grab_edges_ & WLR_EDGE_LEFT) b.x = grab_box_.x + grab_box_.w - b.w;
+	if(grab_edges_ & WLR_EDGE_LEFT) b.y = grab_box_.y + grab_box_.h - b.h;
 	grab_client_->set_geometry(b);
 }
 
 void Cursor::end_grab() {
+	if(grab_client_ && owner_->shell()) owner_->shell()->reassign(grab_client_);
 	grab_ = Grab::None;
 	grab_client_ = nullptr;
 	process_motion(0);

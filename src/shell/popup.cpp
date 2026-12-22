@@ -3,6 +3,7 @@
 #include <wayland-util.h>
 #include <memory>
 
+#include "shell/monitor.hpp"
 #include "shell/shell.hpp"
 #include "wayland/wayland_headers.hpp"
 #include "wlr/types/wlr_xdg_decoration_v1.h"
@@ -11,14 +12,17 @@ namespace uwuwm::shell {
 
 std::unique_ptr<Popup> Popup::create(Shell* owner, wlr_xdg_popup* popup) {
 	if(!popup->parent) return nullptr;
-	wlr_xdg_surface* parent =
-		wlr_xdg_surface_try_from_wlr_surface(popup->parent);
-	if(!parent || !parent->data) return nullptr;
+
+	wlr_scene_tree* tree = nullptr;
+	if(auto* layer = wlr_layer_surface_v1_try_from_wlr_surface(popup->parent))
+		tree = static_cast<wlr_scene_tree*>(layer->data);
+	else if(auto* xdg = wlr_xdg_surface_try_from_wlr_surface(popup->parent))
+		tree = static_cast<wlr_scene_tree*>(xdg->data);
+	if(!tree) return nullptr;
 
 	std::unique_ptr<Popup> p(new Popup(owner, popup));
 
-	popup->base->data = wlr_scene_xdg_surface_create(
-		static_cast<wlr_scene_tree*>(parent->data), popup->base);
+	popup->base->data = wlr_scene_xdg_surface_create(tree, popup->base);
 	if(!popup->base->data) return nullptr;
 
 	p->commit_.connect(&popup->base->surface->events.commit, handle_commit);
@@ -50,6 +54,25 @@ void Popup::handle_reposition(wl_listener* listener, void*) {
 void Popup::unconstrain() {
 	if(!popup_->parent) return;
 
+	wlr_surface* top = popup_->parent;
+	while(auto* x = wlr_xdg_surface_try_from_wlr_surface(top)) {
+		if(x->role != WLR_XDG_SURFACE_ROLE_POPUP || !x->popup ||
+		   !x->popup->parent)
+			break;
+		top = x->popup->parent;
+	}
+
+	if(auto* layer = wlr_layer_surface_v1_try_from_wlr_surface(top)) {
+		if(!layer->data || !layer->output || !owner_->hooks.output_box) return;
+		int x = 0, y = 0;
+		wlr_scene_node_coords(
+			&static_cast<wlr_scene_tree*>(layer->data)->node, &x, &y);
+		const wlr_box full = owner_->hooks.output_box(layer->output);
+		wlr_box box = {full.x - x, full.y - y, full.width, full.height};
+		wlr_xdg_popup_unconstrain_from_box(popup_, &box);
+		return;
+	}
+
 	wlr_xdg_surface* root =
 		wlr_xdg_surface_try_from_wlr_surface(popup_->parent);
 	while(root && root->role == WLR_XDG_SURFACE_ROLE_POPUP && root->popup &&
@@ -64,7 +87,9 @@ void Popup::unconstrain() {
 	lx -= root->geometry.x;
 	ly -= root->geometry.y;
 
-	const Rect& a = owner_->area();
+	const Monitor* m = owner_->monitor_at(lx, ly);
+	if(!m) return;
+	const Rect& a = m->usable;
 	wlr_box box = {a.x - lx, a.y - ly, a.w, a.h};
 	wlr_xdg_popup_unconstrain_from_box(popup_, &box);
 }

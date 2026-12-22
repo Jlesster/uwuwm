@@ -1,0 +1,130 @@
+#pragma once
+
+#include "wayland/wayland_headers.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace uwuwm::config {
+
+inline constexpr uint32_t kShift = 1u << 0;
+inline constexpr uint32_t kCtrl = 1u << 2;
+inline constexpr uint32_t kAlt = 1u << 3;
+inline constexpr uint32_t kSuper = 1u << 6;
+
+inline constexpr uint32_t kModMask = kShift | kCtrl | kAlt | kSuper;
+
+struct Action {
+	std::string name;
+	std::string arg;
+	int n = 0;
+};
+
+class Binds {
+public:
+	void bind(uint32_t mods, uint32_t sym, Action a) {
+		keys_[key(mods, sym)] = std::move(a);
+	}
+
+	void bind_mouse(uint32_t mods, uint32_t button, Action a) {
+		mouse_[key(mods, button)] = std::move(a);
+	}
+
+	void clear() {
+		keys_.clear();
+		mouse_.clear();
+	}
+
+	const Action* find(uint32_t mods, uint32_t button) const {
+		return get(keys_, mods, button);
+	}
+
+	const Action* find_mouse(uint32_t mods, uint32_t button) const {
+		return get(mouse_, mods, button);
+	}
+
+private:
+	using Map = std::unordered_map<uint64_t, Action>;
+
+	static uint64_t key(uint32_t mods, uint32_t code) {
+		return (uint64_t(mods) << 32) | code;
+	}
+
+	static const Action* get(const Map& m, uint32_t mods, uint32_t code) {
+		auto it = m.find(key(mods, code));
+		return it == m.end() ? nullptr : &it->second;
+	}
+
+	Map keys_, mouse_;
+};
+
+struct OutputRule {
+	struct Mode {
+		int width = 0;
+		int height = 0;
+		int refresh = 0;
+	};
+	struct Position {
+		int x = 0;
+		int y = 0;
+	};
+	std::string name = "*";
+	bool enabled = true;
+	bool adaptive_sync = true;
+	std::optional<Mode> mode;
+	float scale = 1.0f;
+	wl_output_transform transform = WL_OUTPUT_TRANSFORM_NORMAL;
+	std::optional<Position> position;
+};
+
+struct Config {
+	// appearance
+	int gap = 8;
+	int outer_gap = 8;
+	int border_width = 2;
+	float border_focused[4] = {0.62f, 0.52f, 0.98f, 1.0f};
+	float border_unfocused[4] = {0.22f, 0.22f, 0.30f, 1.0f};
+
+	// input
+	int repeat_rate = 25;
+	int repeat_delay = 250;
+	bool soft_cursor_focus = false;
+
+	std::string kb_layout;
+	std::string kb_variant;
+	std::string kb_options;
+
+	bool tap_to_click = true;
+	bool natural_scroll = true;
+	bool disable_while_typing = true;
+	double accel_speed = 0.0;
+	bool flat_accel = false;
+
+	// workspaces
+	size_t workspaces = 9;
+	std::string default_layout = "dwindle";
+
+	// apps
+	std::string terminal = "kitty";
+
+	std::vector<std::string> autostart;
+	std::vector<OutputRule> outputs;
+	const OutputRule* output_rule(std::string_view name) const {
+		const OutputRule* fallback = nullptr;
+		for(const OutputRule& r : outputs) {
+			if(r.name == name) return &r;
+			if(r.name == "*") fallback = &r;
+		}
+		return fallback;
+	}
+	Binds binds;
+
+	static Config defaults();
+};
+
+}  // namespace uwuwm::config

@@ -1,5 +1,7 @@
 #pragma once
 #include "backend/output.hpp"
+#include "config/config.hpp"
+#include "core/actions.hpp"
 #include "input/seat.hpp"
 #include "shell/shell.hpp"
 #include "wayland/wayland_headers.hpp"
@@ -15,6 +17,8 @@ public:
 	bool init();
 	void run();
 	void cleanup();
+
+	void apply_config();
 
 	static void handle_new_output(wl_listener* listener, void* data);
 	static void handle_frame(wl_listener* listener, void* data);
@@ -37,7 +41,13 @@ private:
 	wlr_output_layout* output_layout_ = nullptr;
 	Listener new_output_{};
 
+	config::Config config_;
+	Actions actions_;
+
 	void update_area();
+
+	void register_actions();
+	void focus_step(int dir);
 
 	std::vector<std::unique_ptr<Output>> outputs_{};
 	std::unique_ptr<input::Seat> seat_;

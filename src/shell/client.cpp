@@ -1,5 +1,6 @@
 #include "shell/client.hpp"
 #include <wayland-server-core.h>
+#include <wayland-util.h>
 #include <memory>
 
 #include "shell/shell.hpp"
@@ -14,13 +15,21 @@ std::unique_ptr<Client> Client::create(Shell* owner,
 									   wlr_scene_tree* parent) {
 	std::unique_ptr<Client> c(new Client(owner, toplevel));
 
-	c->tree_ = wlr_scene_xdg_surface_create(parent, toplevel->base);
+	c->tree_ = wlr_scene_tree_create(parent);
 	if(!c->tree_) return nullptr;
 	c->tree_->node.data = c.get();
+
+	c->content_ = wlr_scene_xdg_surface_create(c->tree_, toplevel->base);
+	if(!c->content_) return nullptr;
+
 	toplevel->base->data = c->tree_;
 
+	const config::Config& cfg = owner->config();
+	c->border_width_ = cfg.border_width;
+	std::copy_n(cfg.border_focused, 4, c->border_focused_);
+	std::copy_n(cfg.border_unfocused, 4, c->border_unfocused_);
 	for(auto*& r : c->border_)
-		r = wlr_scene_rect_create(c->tree_, 0, 0, kBorderUnfocused);
+		r = wlr_scene_rect_create(c->tree_, 0, 0, c->border_unfocused_);
 
 	wlr_surface* surf = toplevel->base->surface;
 	c->map_.connect(&surf->events.map, handle_map);
@@ -31,6 +40,12 @@ std::unique_ptr<Client> Client::create(Shell* owner,
 								 handle_request_maximize);
 	c->request_fullscreen_.connect(&toplevel->events.request_fullscreen,
 								   handle_request_fullscreen);
+	c->request_move_.connect(&toplevel->events.request_move,
+							 handle_request_move);
+	c->request_resize_.connect(&toplevel->events.request_resize,
+							   handle_request_resize);
+	c->request_minimize_.connect(&toplevel->events.request_minimize,
+								 handle_request_minimize);
 
 	return c;
 }
@@ -55,6 +70,7 @@ void Client::handle_commit(wl_listener* listener, void*) {
 									   WLR_EDGE_LEFT | WLR_EDGE_RIGHT);
 		wlr_xdg_toplevel_set_size(self->toplevel_, 0, 0);
 	}
+	self->update_clip();
 }
 
 void Client::handle_request_maximize(wl_listener* listener, void*) {
@@ -71,6 +87,26 @@ void Client::handle_request_fullscreen(wl_listener* listener, void*) {
 void Client::handle_destroy(wl_listener* listener, void*) {
 	Client* self = wl_container_of(listener, self, destroy_);
 	self->owner_->client_destroyed(self);
+}
+
+void Client::handle_request_move(wl_listener* listener, void* data) {
+	Client* self = wl_container_of(listener, self, request_move_);
+	auto* ev = static_cast<wlr_xdg_toplevel_move_event*>(data);
+	if(self->owner_->hooks.request_move)
+		self->owner_->hooks.request_move(self, ev->serial);
+}
+
+void Client::handle_request_resize(wl_listener* listener, void* data) {
+	Client* self = wl_container_of(listener, self, request_resize_);
+	auto* ev = static_cast<wlr_xdg_toplevel_resize_event*>(data);
+	if(self->owner_->hooks.request_resize)
+		self->owner_->hooks.request_resize(self, ev->edges, ev->serial);
+}
+
+void Client::handle_request_minimize(wl_listener* listener, void*) {
+	Client* self = wl_container_of(listener, self, request_minimize_);
+	if(self->toplevel_->base->initialized)
+		wlr_xdg_surface_schedule_configure(self->toplevel_->base);
 }
 
 }  // namespace uwuwm::shell

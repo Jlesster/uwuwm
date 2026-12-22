@@ -22,12 +22,18 @@ public:
 	virtual void client_added(Workspace&, Client*, Client*) {};
 	virtual void client_removed(Workspace&, Client*) {};
 	virtual void hint_cursor(double, double) {}
+	virtual void set_gaps(int, int) {}
 };
 
 class MasterStack final : public Layout {
 public:
 	void arrange(Workspace& ws, const Rect& area) override;
 	std::string_view name() const override { return "master-stack"; }
+
+	void set_gaps(int g, int og) override {
+		gap = g;
+		outer_gap = og;
+	}
 
 	int n_master = 1;
 	float ratio = 0.5f;
@@ -42,6 +48,11 @@ public:
 	void client_removed(Workspace& ws, Client* c) override;
 	void hint_cursor(double x, double y) override { cursor_hint_ = {x, y}; }
 	std::string_view name() const override { return "dwindle"; }
+
+	void set_gaps(int g, int og) override {
+		gap = g;
+		outer_gap = og;
+	}
 
 	int gap = 8;
 	int outer_gap = 8;
@@ -66,4 +77,3 @@ private:
 };
 
 }  // namespace uwuwm::shell
-

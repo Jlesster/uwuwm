@@ -31,6 +31,12 @@ public:
 		wlr_cursor_set_xcursor(cursor_, xcursor_mgr_, name);
 	}
 
+	void set_hover(shell::Client* c) { hover_ = c; }
+	void begin_move(shell::Client* c) { begin_grab(c, Grab::Move); }
+	void begin_resize(shell::Client* c, uint32_t edges = 0) {
+		begin_grab(c, Grab::Resize, edges);
+	};
+
 	void release(shell::Client* c) {
 		if(hover_ == c) hover_ = nullptr;
 		if(grab_client_ == c) {
@@ -62,7 +68,7 @@ private:
 	Listener frame_;
 
 	enum class Grab { None, Move, Resize };
-	void begin_grab(shell::Client* c, Grab mode);
+	void begin_grab(shell::Client* c, Grab mode, uint32_t edges = 0);
 	void update_grab();
 	void end_grab();
 

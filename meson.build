@@ -11,8 +11,10 @@ sources = [
   'src/input/cursor.cpp',
   'src/input/seat.cpp',
   'src/shell/client.cpp',
+  'src/shell/layer_surface.cpp',
   'src/shell/popup.cpp',
   'src/shell/layout.cpp',
+  'src/config/config.cpp',
   'src/shell/shell.cpp',
   'src/backend/server.cpp',
 ]
@@ -119,10 +121,21 @@ foreach relpath : compat_relpaths
   )
 endforeach
 
+wayland_scanner = find_program('wayland-scanner')
+
+layer_shell_h = custom_target(
+  'wlr-layer-shell-header',
+  input: 'protocols/wlr-layer-shell-unstable-v1.xml',
+  command: [wayland_scanner, 'server-header', '@INPUT@', '@OUTPUT@'],
+  output: 'wlr-layer-shell-unstable-v1-protocol.h',
+)
+
+libinput = dependency('libinput')
+
 executable(
   'uwuwm',
-  sources,
+  [sources, layer_shell_h],
   include_directories: includes,
-  dependencies: [wlroots, wayland_server, xkbcommon],
+  dependencies: [wlroots, wayland_server, xkbcommon, libinput],
   cpp_args: ['-I' + compat_dir, '-DWLR_USE_UNSTABLE'],
 )

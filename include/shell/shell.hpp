@@ -1,6 +1,9 @@
 #pragma once
 
+#include "config/config.hpp"
 #include "shell/client.hpp"
+#include "shell/layer_surface.hpp"
+#include "shell/monitor.hpp"
 #include "shell/popup.hpp"
 #include "shell/workspace.hpp"
 #include "wayland/listener.hpp"
@@ -26,10 +29,16 @@ public:
 		ClientFn map, unmap, destroy;
 		std::function<Client*()> focused;
 		std::function<std::pair<double, double>()> cursor_pos;
+		std::function<void(Client*, uint32_t)> request_move;
+		std::function<void(Client*, uint32_t, uint32_t)> request_resize;
+		std::function<wlr_output*()> default_output;
+		std::function<wlr_box(wlr_output*)> output_box;
+		std::function<void(wlr_layer_surface_v1*)> layer_focus, layer_blur;
 	};
 
 	static std::unique_ptr<Shell> create(wl_display* display,
-										 wlr_scene_tree* layer);
+										 wlr_scene_tree* layer,
+										 const config::Config& cfg);
 
 	~Shell() = default;
 
@@ -40,49 +49,73 @@ public:
 
 	Hit hit_test(double x, double y) const;
 
+	const config::Config& config() const { return *cfg_; }
+	void apply_config(const config::Config& cfg);
+
 	void client_mapped(Client* c);
 	void client_unmapped(Client* c);
 	void client_destroyed(Client* c);
 
-	void set_area(const Rect& area);
+	Monitor* monitor_at(double x, double y) const;
+	Monitor* active_monitor() const;
+
 	void arrange();
+	void reassign(Client* c);
 	void switch_workspace(size_t idx);
 	void move_to_workspace(Client* c, size_t idx);
+
 	Client* neighbor(Client* from, int dir) const;
+	Client* client_under(double x, double y) const;
 
 	void toggle_layout();
 	void set_fullscreen(Client* c, bool on);
 	void set_floating(Client* c, bool on);
 
-	const Rect& area() const { return area_; }
-
+	void add_popup(wlr_xdg_popup* p);
 	void popup_destroyed(Popup* p);
+
+	void add_monitor(wlr_output* output);
+	void remove_monitor(wlr_output* output);
+	Monitor* monitor_for(wlr_output* output) const;
+
+	wlr_scene_tree* layer_tree(zwlr_layer_shell_v1_layer layer) const {
+		return shell_layers_[layer];
+	}
+	void arrange_layers(wlr_output* output);
+	void layer_destroyed(LayerSurface* l);
 
 	static void handle_new_toplevel(wl_listener* listener, void* data);
 	static void handle_new_popup(wl_listener* listener, void* data);
+	static void handle_new_layer_surface(wl_listener* listener, void* data);
 
 private:
 	Shell() = default;
 
+	const config::Config* cfg_ = nullptr;
+
+	void arrange(Monitor& m);
+	void insert(Client* c, Monitor& m, size_t idx, Client* target);
+	void detach(Client* c);
+
 	wlr_scene_tree* layer_for(const Client* c) const;
+	Client* insertion_target(Workspace& ws, Client* exclude);
 
 	wlr_xdg_shell* xdg_shell_ = nullptr;
+	wlr_layer_shell_v1* layer_shell_ = nullptr;
 	wlr_scene_tree* layer_ = nullptr;
 	wlr_scene_tree* windows_layer_ = nullptr;
 	wlr_scene_tree* fullscreen_layer_ = nullptr;
 	wlr_scene_tree* floating_layer_ = nullptr;
+	wlr_scene_tree* shell_layers_[4] = {nullptr, nullptr, nullptr, nullptr};
 
-	std::vector<std::unique_ptr<Client>> clients_;
 	std::vector<std::unique_ptr<Popup>> popups_;
-	std::vector<Workspace> workspaces_ = std::vector<Workspace>(9);
-
-	// current workspace
-	size_t current_ = 0;
-	// workspace size
-	Rect area_{0, 0, 1920, 1080};
+	std::vector<std::unique_ptr<Client>> clients_;
+	std::vector<std::unique_ptr<LayerSurface>> layer_surfaces_;
+	std::vector<std::unique_ptr<Monitor>> monitors_;
 
 	Listener new_toplevel_;
 	Listener new_popup_;
+	Listener new_layer_surface_;
 };
 
 }  // namespace uwuwm::shell

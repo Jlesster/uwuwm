@@ -1,9 +1,11 @@
 #include "backend/server.hpp"
 
 #include "backend/output.hpp"
+#include "config/config.hpp"
 #include "input/cursor.hpp"
 #include "input/seat.hpp"
 #include "wayland/wayland_headers.hpp"
+#include "wlr/backend/session.h"
 #include "wlr/types/wlr_xdg_decoration_v1.h"
 
 #include <wayland-server-core.h>
@@ -19,12 +21,48 @@
 #include <memory>
 
 namespace uwuwm {
-namespace {};
+namespace {
+static_assert(config::kShift == static_cast<uint32_t>(WLR_MODIFIER_SHIFT) &&
+			  config::kCtrl == static_cast<uint32_t>(WLR_MODIFIER_CTRL) &&
+			  config::kAlt == static_cast<uint32_t>(WLR_MODIFIER_ALT) &&
+			  config::kSuper == static_cast<uint32_t>(WLR_MODIFIER_LOGO));
+
+static wlr_output_mode* find_mode(wlr_output* out,
+								  const config::OutputRule::Mode& want) {
+	wlr_output_mode* best = nullptr;
+	wlr_output_mode* m;
+	const int want_mhz = want.refresh * 1000;
+	wl_list_for_each(m, &out->modes, link) {
+		if(m->width != want.width || m->height != want.height) continue;
+		if(!best) {
+			best = m;
+		} else if(want.refresh == 0) {
+			if(m->refresh > best->refresh) best = m;
+		} else if(std::abs(m->refresh - want_mhz) <
+				  std::abs(best->refresh - want_mhz)) {
+			best = m;
+		}
+	}
+	return best;
+}
+
+void spawn(const std::string& cmd) {
+	if(cmd.empty()) return;
+	if(fork() == 0) {
+		setsid();
+		signal(SIGCHLD, SIG_DFL);
+		execl("/bin/sh", "sh", "-c", cmd.c_str(), nullptr);
+		_exit(1);
+	}
+}
+
+};	// namespace
 
 UwUCore::~UwUCore() { cleanup(); }
 
 bool UwUCore::init() {
 	signal(SIGCHLD, SIG_IGN);
+	config_ = config::Config::defaults();
 
 	display_ = wl_display_create();
 	if(!display_) {
@@ -93,11 +131,18 @@ bool UwUCore::init() {
 		std::cerr << "[ERROR] Failed to create seat" << std::endl;
 		return false;
 	}
+
+	seat_->set_mousebind_handler(
+		[this](uint32_t mods, uint32_t button, shell::Client* c) {
+			mods &= config::kModMask;
+			const config::Action* a = config_.binds.find_mouse(mods, button);
+			return a && actions_.run(*a, Ctx{c});
+		});
 	seat_->set_keybind_handler([this](uint32_t mods, xkb_keysym_t sym) {
 		return handle_keybind(mods, sym);
 	});
 
-	shell_ = shell::Shell::create(display_, &scene_->tree);
+	shell_ = shell::Shell::create(display_, &scene_->tree, config_);
 	if(!shell_) {
 		std::cerr << "[ERROR] Failed to create shell" << std::endl;
 		return false;
@@ -108,19 +153,44 @@ bool UwUCore::init() {
 
 	shell_->hooks.map = [this](shell::Client* c) { seat_->focus(c); };
 	shell_->hooks.unmap = [this](shell::Client* c) {
-		if(seat_->focused() == c) seat_->focus(seat_->previous_focus(c));
+		if(seat_->focused() == c) seat_->refocus(c);
 	};
 	shell_->hooks.destroy = [this](shell::Client* c) { seat_->forget(c); };
 	shell_->hooks.focused = [this]() { return seat_->focused(); };
 	shell_->hooks.cursor_pos = [this]() { return seat_->cursor_pos(); };
+	shell_->hooks.request_move = [this](shell::Client* c, uint32_t serial) {
+		seat_->begin_move(c, serial);
+	};
+	shell_->hooks.request_resize =
+		[this](shell::Client* c, uint32_t edges, uint32_t serial) {
+			seat_->begin_resize(c, edges, serial);
+		};
+	shell_->hooks.default_output = [this]() {
+		return outputs_.empty() ? nullptr : outputs_.front()->output;
+	};
+	shell_->hooks.output_box = [this](wlr_output* o) {
+		wlr_box box{};
+		wlr_output_layout_get_box(output_layout_, o, &box);
+		return box;
+	};
+	shell_->hooks.layer_focus = [this](wlr_layer_surface_v1* l) {
+		seat_->focus_layer(l);
+	};
+	shell_->hooks.layer_blur = [this](wlr_layer_surface_v1* l) {
+		seat_->blur_layer(l);
+	};
+
+	// put hooks before this pls n thx future me
 	seat_->set_shell(shell_.get());
 
-	SOCKET_NAME = "wayland-uwu";
-	SOCKET = wl_display_add_socket(display_, SOCKET_NAME);
-	if(SOCKET == -1) {
+	SOCKET_NAME = wl_display_add_socket_auto(display_);
+	if(!SOCKET_NAME) {
 		std::cerr << "[ERROR] Failed to create socket" << std::endl;
 		return false;
 	}
+
+	register_actions();
+	apply_config();
 
 	return true;
 }
@@ -131,6 +201,15 @@ void UwUCore::run() {
 		return;
 	}
 	setenv("WAYLAND_DISPLAY", SOCKET_NAME, 1);
+	setenv("XDG_CURRENT_DESKTOP", "uwuwm", 1);
+	setenv("XDG_SESSION_TYPE", "wayland", 1);
+
+	if(session_)
+		spawn("dbus-update-activation-environment --systemd "
+			  "WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE");
+
+	for(const auto& cmd : config_.autostart) spawn(cmd);
+
 	wl_display_run(display_);
 }
 
@@ -156,21 +235,61 @@ void UwUCore::handle_new_output(wl_listener* listener, void* data) {
 		return;
 	}
 
-	auto out = std::make_unique<Output>(server, wlr_out);
+	const config::OutputRule* found =
+		server->config_.output_rule(wlr_out->name);
+	const config::OutputRule rule = found ? *found : config::OutputRule{};
 
 	wlr_output_state state;
 	wlr_output_state_init(&state);
-	wlr_output_state_set_enabled(&state, true);
+	wlr_output_state_set_enabled(&state, rule.enabled);
 
-	wlr_output_mode* mode = wlr_output_preferred_mode(wlr_out);
+	if(!rule.enabled) {
+		wlr_output_commit_state(wlr_out, &state);
+		wlr_output_state_finish(&state);
+		return;
+	}
+
+	wlr_output_mode* preferred = wlr_output_preferred_mode(wlr_out);
+	wlr_output_mode* mode =
+		rule.mode ? find_mode(wlr_out, *rule.mode) : preferred;
+
 	if(mode) wlr_output_state_set_mode(&state, mode);
+	else if(rule.mode)
+		wlr_output_state_set_custom_mode(
+			&state,
+			rule.mode->width,
+			rule.mode->height,
+			rule.mode->refresh * 1000 /*fucking normalizing this shit to hz*/);
 
-	wlr_output_commit_state(wlr_out, &state);
+	if(wlr_out->adaptive_sync_supported)
+		wlr_output_state_set_adaptive_sync_enabled(&state, rule.adaptive_sync);
+
+	wlr_output_state_set_scale(&state, rule.scale);
+	wlr_output_state_set_transform(&state, rule.transform);
+
+	if(!wlr_output_test_state(wlr_out, &state)) {
+		std::cerr << "[WARN] bad output rule for " << wlr_out->name
+				  << ", using defaults" << std::endl;
+		wlr_output_state_finish(&state);
+		wlr_output_state_init(&state);
+		wlr_output_state_set_enabled(&state, true);
+		if(preferred) wlr_output_state_set_mode(&state, preferred);
+	}
+
+	if(!wlr_output_commit_state(wlr_out, &state))
+		std::cerr << "[ERROR] failed to commit " << wlr_out->name << std::endl;
 	wlr_output_state_finish(&state);
+
+	auto out = std::make_unique<Output>(server, wlr_out);
 
 	out->scene_output = wlr_scene_output_create(server->scene_, wlr_out);
 	auto* l_output =
-		wlr_output_layout_add_auto(server->output_layout_, wlr_out);
+		rule.position
+			? wlr_output_layout_add(server->output_layout_,
+									wlr_out,
+									rule.position->x,
+									rule.position->y)
+			: wlr_output_layout_add_auto(server->output_layout_, wlr_out);
 	wlr_scene_output_layout_add_output(
 		server->scene_layout_, l_output, out->scene_output);
 
@@ -180,15 +299,13 @@ void UwUCore::handle_new_output(wl_listener* listener, void* data) {
 	out->destroy.connect(&wlr_out->events.destroy, handle_destroy);
 
 	server->outputs_.push_back(std::move(out));
+	server->shell_->add_monitor(wlr_out);
 	server->update_area();
 }
 
 void UwUCore::update_area() {
-	if(!shell_ || !output_layout_) return;
-	wlr_box box;
-	wlr_output_layout_get_box(output_layout_, nullptr, &box);
-	if(box.width > 0 && box.height > 0)
-		shell_->set_area({box.x, box.y, box.width, box.height});
+	if(!shell_) return;
+	for(auto& out : outputs_) shell_->arrange_layers(out->output);
 }
 
 void UwUCore::handle_frame(wl_listener* listener, void* data) {
@@ -206,6 +323,7 @@ void UwUCore::handle_destroy(wl_listener* listener, void*) {
 	const bool was_nested = wlr_output_is_wl(out->output);
 
 	wlr_output_layout_remove(server->output_layout_, out->output);
+	if(server->shell_) server->shell_->remove_monitor(out->output);
 
 	std::erase_if(server->outputs_,
 				  [out](const std::unique_ptr<Output>& output) {
@@ -227,78 +345,70 @@ void UwUCore::handle_request_state(wl_listener* listener, void* data) {
 	out->owner_->update_area();
 }
 
+void UwUCore::apply_config() {
+	if(seat_) seat_->apply_config(config_);
+	if(shell_) shell_->apply_config(config_);
+}
+
 bool UwUCore::handle_keybind(uint32_t mods, xkb_keysym_t sym) {
-	if(mods & WLR_MODIFIER_ALT) {
+	mods &= config::kModMask;
 
-		if(sym == XKB_KEY_q) {
-			if(auto* c = seat_->focused()) c->close();
-			return true;
-		}
-
-		if(sym == XKB_KEY_Return) {
-			if(fork() == 0) {
-				setsid();
-				execl("/bin/sh", "sh", "-c", "kitty", nullptr);
-				_exit(1);
-			}
-			return true;
-		}
-
-		if(sym == XKB_KEY_Escape) {
-			wl_display_terminate(display_);
-			return true;
-		}
-
-		if(sym == XKB_KEY_space) {
-			if(mods & WLR_MODIFIER_SHIFT) {
-				if(auto* c = seat_->focused())
-					shell_->set_floating(c, !c->floating());
-			} else {
-				shell_->toggle_layout();
-			}
-			return true;
-		}
-
-		if(sym == XKB_KEY_f) {
-			if(auto* c = seat_->focused())
-				shell_->set_fullscreen(c, !c->fullscreen());
-			return true;
-		}
-
-		if(sym == XKB_KEY_j || sym == XKB_KEY_k) {
-			if(auto* f = seat_->focused(); f && f->fullscreen())
-				shell_->set_fullscreen(f, false);
-			if(auto* n =
-				   shell_->neighbor(seat_->focused(), sym = XKB_KEY_j ? 1 : -1))
-				seat_->focus(n);
-			return true;
-		}
-
-		int ws = -1;
-		if(sym >= XKB_KEY_1 && sym <= XKB_KEY_9) {
-			ws = static_cast<int>(sym - XKB_KEY_1);
-		} else {
-			static const xkb_keysym_t shifted[9] = {XKB_KEY_exclam,
-													XKB_KEY_at,
-													XKB_KEY_numbersign,
-													XKB_KEY_dollar,
-													XKB_KEY_percent,
-													XKB_KEY_asciicircum,
-													XKB_KEY_ampersand,
-													XKB_KEY_asterisk,
-													XKB_KEY_parenleft};
-			for(int i = 0; i < 9; ++i)
-				if(sym == shifted[i]) ws = i;
-		}
-		if(ws >= 0) {
-			if(mods & WLR_MODIFIER_SHIFT)
-				shell_->move_to_workspace(seat_->focused(), ws);
-			else shell_->switch_workspace(ws);
-			seat_->focus(seat_->previous_focus());
-			return true;
-		}
+	if(mods == (config::kCtrl | config::kAlt) && sym >= XKB_KEY_F1 &&
+	   sym <= XKB_KEY_F12) {
+		if(session_) wlr_session_change_vt(session_, sym - XKB_KEY_F1 + 1);
+		return true;
 	}
-	return false;
+
+	if(mods == config::kAlt && sym == XKB_KEY_Escape) {
+		wl_display_terminate(display_);
+		return true;
+	}
+
+	const config::Action* a = config_.binds.find(mods, sym);
+	return a && actions_.run(*a, Ctx{seat_->focused()});
+}
+
+void UwUCore::focus_step(int dir) {
+	if(auto* f = seat_->focused(); f && f->fullscreen())
+		shell_->set_fullscreen(f, false);
+	if(auto* n = shell_->neighbor(seat_->focused(), dir)) seat_->focus(n);
+}
+
+void UwUCore::register_actions() {
+	using config::Action;
+
+	actions_.add("quit", [this](const Action&, const Ctx&) {
+		wl_display_terminate(display_);
+	});
+	actions_.add("close",
+				 [](const Action&, const Ctx& c) { c.target->close(); });
+	actions_.add("spawn", [](const Action& a, const Ctx&) { spawn(a.arg); });
+	actions_.add("toggle_layout", [this](const Action&, const Ctx&) {
+		shell_->toggle_layout();
+	});
+	actions_.add("toggle_float", [this](const Action&, const Ctx& c) {
+		if(c.target) shell_->set_floating(c.target, !c.target->floating());
+	});
+	actions_.add("focus_next",
+				 [this](const Action&, const Ctx&) { focus_step(1); });
+	actions_.add("focus_prev",
+				 [this](const Action&, const Ctx&) { focus_step(-1); });
+	actions_.add("workspace", [this](const Action& a, const Ctx&) {
+		if(a.n < 0) return;
+		shell_->switch_workspace(static_cast<size_t>(a.n));
+		seat_->refocus();
+	});
+	actions_.add("move_to_workspace", [this](const Action& a, const Ctx& c) {
+		if(a.n < 0) return;
+		shell_->move_to_workspace(c.target, static_cast<size_t>(a.n));
+		seat_->refocus(c.target);
+	});
+	actions_.add("move_window", [this](const Action&, const Ctx& c) {
+		if(c.target) seat_->cursor()->begin_move(c.target);
+	});
+	actions_.add("resize_window", [this](const Action&, const Ctx& c) {
+		if(c.target) seat_->cursor()->begin_resize(c.target);
+	});
 }
 
 }  // namespace uwuwm
