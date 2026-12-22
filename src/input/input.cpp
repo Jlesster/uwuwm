@@ -72,6 +72,9 @@ void Keyboard::add(wlr_keyboard* kb) {
 
 void Keyboard::handle_key(wl_listener* listener, void* data) {
 	Keyboard* self = wl_container_of(listener, self, key_);
+	// register idle notifiers
+	self->owner_->activity();
+
 	auto* event = static_cast<wlr_keyboard_key_event*>(data);
 
 	Seat* server = self->owner_;

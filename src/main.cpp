@@ -3,15 +3,15 @@
 #include <iostream>
 
 int main() {
-    wlr_log_init(WLR_DEBUG, nullptr);
+	wlr_log_init(WLR_INFO, nullptr);
 
-    uwuwm::UwUCore server;
+	uwuwm::UwUCore server;
 
-    if(!server.init()) {
-        std::cerr << "[ERROR] Failed to init server" << std::endl;
-        return 1;
-    }
-    server.run();
+	if(!server.init()) {
+		std::cerr << "[ERROR] Failed to init server" << std::endl;
+		return 1;
+	}
+	server.run();
 
-    return 0;
+	return 0;
 }

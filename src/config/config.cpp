@@ -16,6 +16,7 @@ Config Config::defaults() {
 	b.bind(kAlt, XKB_KEY_f, {"fullscreen"});
 	b.bind(kAlt, XKB_KEY_j, {"focus_next"});
 	b.bind(kAlt, XKB_KEY_k, {"focus_prev"});
+	b.bind(kAlt, XKB_KEY_l, {"spawn", "hyprlock"});
 
 	// volume
 	b.bind(0,
@@ -51,7 +52,7 @@ Config Config::defaults() {
 	b.bind_mouse(kAlt, BTN_RIGHT, {"resize_window"});
 
 	c.kb_layout = "gb";
-	c.autostart = {"quickshell"};
+	c.autostart = {"quickshell", "hyprpaper"};
 	c.outputs.push_back({
 		.name = "eDP-1",
 		.adaptive_sync = true,

@@ -11,12 +11,14 @@ sources = [
   'src/input/cursor.cpp',
   'src/input/seat.cpp',
   'src/shell/client.cpp',
+  'src/shell/x_client.cpp',
   'src/shell/layer_surface.cpp',
   'src/shell/popup.cpp',
   'src/shell/layout.cpp',
   'src/config/config.cpp',
   'src/shell/shell.cpp',
   'src/backend/server.cpp',
+  'src/backend/session_lock.cpp',
 ]
 includes = [include_directories('include/')]
 
@@ -122,6 +124,7 @@ foreach relpath : compat_relpaths
 endforeach
 
 wayland_scanner = find_program('wayland-scanner')
+wl_protocols = dependency('wayland-protocols')
 
 layer_shell_h = custom_target(
   'wlr-layer-shell-header',
@@ -130,12 +133,51 @@ layer_shell_h = custom_target(
   output: 'wlr-layer-shell-unstable-v1-protocol.h',
 )
 
+output_power_h = custom_target(
+  'wlr-output-power-header',
+  input: 'protocols/wlr-output-power-management-unstable-v1.xml',
+  command: [wayland_scanner, 'server-header', '@INPUT@', '@OUTPUT@'],
+  output: 'wlr-output-power-management-unstable-v1-protocol.h',
+)
+
+pointer_constraints_h = custom_target(
+  'pointer-constraints-header',
+  input: wl_protocols.get_variable(pkgconfig: 'pkgdatadir') / 'unstable/pointer-constraints/pointer-constraints-unstable-v1.xml',
+  command: [wayland_scanner, 'server-header', '@INPUT@', '@OUTPUT@'],
+  output: 'pointer-constraints-unstable-v1-protocol.h',
+)
+
+ext_workspace_h = custom_target(
+  'ext-workspace-header',
+  input: wl_protocols.get_variable(pkgconfig: 'pkgdatadir') / 'staging/ext-workspace/ext-workspace-v1.xml',
+  command: [wayland_scanner, 'server-header', '@INPUT@', '@OUTPUT@'],
+  output: 'ext-workspace-v1-protocol.h',
+)
+
 libinput = dependency('libinput')
+xcb = dependency('xcb')
+xcb_icccm = dependency('xcb-icccm')
 
 executable(
   'uwuwm',
-  [sources, layer_shell_h],
+  sources: [
+    sources,
+    layer_shell_h,
+    output_power_h,
+    pointer_constraints_h,
+    ext_workspace_h,
+  ],
+  dependencies: [
+    wlroots,
+    wayland_server,
+    xkbcommon,
+    libinput,
+    xcb,
+    xcb_icccm,
+  ],
   include_directories: includes,
-  dependencies: [wlroots, wayland_server, xkbcommon, libinput],
   cpp_args: ['-I' + compat_dir, '-DWLR_USE_UNSTABLE'],
+  install: true,
 )
+
+install_data('assets/uwuwm.desktop', install_dir: '/usr/share/wayland-sessions')

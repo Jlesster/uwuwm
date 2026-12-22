@@ -39,8 +39,25 @@ std::unique_ptr<Seat> Seat::create(wl_display* display,
 	wlr_cursor_shape_manager_v1* shape_mgr =
 		wlr_cursor_shape_manager_v1_create(display, 1);
 	if(!shape_mgr) return nullptr;
+
+	s->relative_ = wlr_relative_pointer_manager_v1_create(display);
+	if(!s->relative_) return nullptr;
+
 	s->request_set_shape_.connect(&shape_mgr->events.request_set_shape,
 								  handle_request_set_shape);
+
+	s->request_start_drag_.connect(&s->seat_->events.request_start_drag,
+								   handle_request_start_drag);
+	s->start_drag_.connect(&s->seat_->events.start_drag, handle_start_drag);
+
+	s->constraints_ = wlr_pointer_constraints_v1_create(display);
+	if(!s->constraints_) return nullptr;
+	s->new_constraint_.connect(&s->constraints_->events.new_constraint,
+							   handle_new_constraint);
+	s->pointer_focus_.connect(&s->seat_->pointer_state.events.focus_change,
+							  handle_pointer_focus);
+	s->keyboard_focus_.connect(&s->seat_->keyboard_state.events.focus_change,
+							   handle_keyboard_focus);
 
 	return s;
 }
@@ -94,6 +111,23 @@ static void configure_pointer(wlr_input_device* dev,
 									 : LIBINPUT_CONFIG_DWT_DISABLED);
 }
 
+void Seat::lock(wlr_surface* surface) {
+	locked_ = true;
+	lock_surface_ = surface;
+	wlr_seat_keyboard_end_grab(seat_);
+	wlr_seat_pointer_end_grab(seat_);
+	wlr_seat_pointer_clear_focus(seat_);
+	if(surface) keyboard_enter(surface);
+	else wlr_seat_keyboard_notify_clear_focus(seat_);
+}
+
+void Seat::unlock() {
+	locked_ = false;
+	lock_surface_ = nullptr;
+	if(focused_) keyboard_enter(focused_->surface());
+	else wlr_seat_keyboard_notify_clear_focus(seat_);
+}
+
 void Seat::handle_new_input(wl_listener* listener, void* data) {
 	Seat* self = wl_container_of(listener, self, new_input_);
 	auto* dev = static_cast<wlr_input_device*>(data);
@@ -115,6 +149,7 @@ void Seat::handle_new_input(wl_listener* listener, void* data) {
 }
 
 void Seat::keyboard_enter(wlr_surface* surface) {
+	if(locked_ && surface != lock_surface_) return;
 	if(wlr_keyboard* kb = wlr_seat_get_keyboard(seat_))
 		wlr_seat_keyboard_notify_enter(
 			seat_, surface, kb->keycodes, kb->num_keycodes, &kb->modifiers);
@@ -135,7 +170,7 @@ void Seat::blur_layer(wlr_layer_surface_v1* l) {
 	if(!l || l != layer_focus_) return;
 	layer_focus_ = nullptr;
 	if(focused_) keyboard_enter(focused_->surface());
-	else wlr_seat_keyboard_notify_clear_focus(seat_);
+	else if(!locked_) wlr_seat_keyboard_notify_clear_focus(seat_);
 }
 
 void Seat::blur_layer_on_demand() {
@@ -143,12 +178,16 @@ void Seat::blur_layer_on_demand() {
 }
 
 void Seat::focus(shell::Client* c, bool raise) {
-	if(c == focused_) return;
+	if(c == focused_) {
+		if(c && raise) c->raise();
+		return;
+	}
 	if(focused_) focused_->activate(false);
 	focused_ = c;
 	if(!is_exclusive(layer_focus_)) layer_focus_ = nullptr;
 	if(!c) {
-		if(!layer_focus_) wlr_seat_keyboard_notify_clear_focus(seat_);
+		if(!layer_focus_ && !locked_)
+			wlr_seat_keyboard_notify_clear_focus(seat_);
 		return;
 	}
 
@@ -221,6 +260,97 @@ void Seat::handle_request_set_primary_selection(wl_listener* listener,
 		wl_container_of(listener, self, request_set_primary_selection_);
 	auto* ev = static_cast<wlr_seat_request_set_primary_selection_event*>(data);
 	wlr_seat_set_primary_selection(self->seat_, ev->source, ev->serial);
+}
+
+void Seat::handle_request_start_drag(wl_listener* listener, void* data) {
+	Seat* self = wl_container_of(listener, self, request_start_drag_);
+	auto* ev = static_cast<wlr_seat_request_start_drag_event*>(data);
+
+	if(wlr_seat_validate_pointer_grab_serial(
+		   self->seat_, ev->origin, ev->serial))
+		wlr_seat_start_pointer_drag(self->seat_, ev->drag, ev->serial);
+	else wlr_data_source_destroy(ev->drag->source);
+}
+
+void Seat::handle_start_drag(wl_listener* listener, void* data) {
+	Seat* self = wl_container_of(listener, self, start_drag_);
+	auto* drag = static_cast<wlr_drag*>(data);
+
+	self->dragging_ = true;
+	self->drag_destroy_.connect(&drag->events.destroy, handle_drag_destroy);
+
+	if(drag->icon && self->drag_tree_) {
+		wlr_scene_drag_icon_create(self->drag_tree_, drag->icon);
+		self->move_drag_icon(self->cursor_->x(), self->cursor_->y());
+	}
+}
+
+void Seat::handle_drag_destroy(wl_listener* listener, void* data) {
+	Seat* self = wl_container_of(listener, self, drag_destroy_);
+	self->drag_destroy_.disconnect();
+	self->dragging_ = false;
+	self->cursor_->process_motion(0);
+}
+
+void Seat::update_constraint() {
+	wlr_surface* ptr = seat_->pointer_state.focused_surface;
+	wlr_surface* kb = seat_->keyboard_state.focused_surface;
+	wlr_pointer_constraint_v1* wanted = nullptr;
+	if(ptr && kb &&
+	   wlr_surface_get_root_surface(ptr) == wlr_surface_get_root_surface(kb))
+		wanted = wlr_pointer_constraints_v1_constraint_for_surface(
+			constraints_, ptr, seat_);
+	if(wanted == active_) return;
+
+	if(active_) {
+		wlr_pointer_constraint_v1* old = active_;
+		constraint_destroy_.disconnect();
+		restore_cursor_hint();
+		active_ = nullptr;
+		wlr_pointer_constraint_v1_send_deactivated(old);
+	}
+
+	if(wanted) {
+		active_ = wanted;
+		lock_sx_ = seat_->pointer_state.sx;
+		lock_sy_ = seat_->pointer_state.sy;
+		constraint_destroy_.connect(&wanted->events.destroy,
+									handle_constraint_destroy);
+		wlr_pointer_constraint_v1_send_activated(wanted);
+	}
+}
+
+void Seat::restore_cursor_hint() {
+	if(!active_ || active_->type != WLR_POINTER_CONSTRAINT_V1_LOCKED ||
+	   !active_->current.cursor_hint.enabled)
+		return;
+	const double hx = active_->current.cursor_hint.x;
+	const double hy = active_->current.cursor_hint.y;
+	cursor_->warp(cursor_->x() - lock_sx_ + hx, cursor_->y() - lock_sy_ + hy);
+	if(seat_->pointer_state.focused_surface == active_->surface)
+		wlr_seat_pointer_warp(seat_, hx, hy);
+}
+
+void Seat::handle_new_constraint(wl_listener* listener, void*) {
+	Seat* self = wl_container_of(listener, self, new_constraint_);
+	self->update_constraint();
+}
+
+void Seat::handle_pointer_focus(wl_listener* listener, void*) {
+	Seat* self = wl_container_of(listener, self, pointer_focus_);
+	self->update_constraint();
+}
+
+void Seat::handle_keyboard_focus(wl_listener* listener, void*) {
+	Seat* self = wl_container_of(listener, self, keyboard_focus_);
+	self->update_constraint();
+}
+
+void Seat::handle_constraint_destroy(wl_listener* listener, void*) {
+	Seat* self = wl_container_of(listener, self, constraint_destroy_);
+	self->constraint_destroy_.disconnect();
+	self->restore_cursor_hint();
+	self->active_ = nullptr;
 }
 
 }  // namespace uwuwm::input

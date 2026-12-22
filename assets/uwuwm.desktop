@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=UwUwm
+Comment=Suckless in spirit minimal tiling wm
+Exec=/usr/bin/uwuwm
+Type=Application
+DesktopNames=UwUwm
+Keywords=tiling;wayland;compositor;

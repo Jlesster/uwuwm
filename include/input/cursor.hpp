@@ -25,6 +25,8 @@ public:
 		wlr_cursor_set_surface(cursor_, s, hx, hy);
 	}
 
+	void warp(double x, double y) { wlr_cursor_warp(cursor_, nullptr, x, y); }
+
 	bool soft_cursor_focus = false;
 
 	void set_xcursor(const char* name) {
@@ -59,6 +61,7 @@ private:
 
 	Seat* owner_ = nullptr;
 	wlr_cursor* cursor_ = nullptr;
+	wlr_surface* down_ = nullptr;
 	wlr_xcursor_manager* xcursor_mgr_ = nullptr;
 
 	Listener motion_;
@@ -80,6 +83,7 @@ private:
 	shell::Rect grab_box_;
 
 	double grab_cx_ = 0, grab_cy_ = 0;
+	double down_x_ = 0, down_y_ = 0;
 	uint32_t grab_edges_ = 0;
 };
 

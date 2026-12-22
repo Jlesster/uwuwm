@@ -78,6 +78,33 @@ public:
 		return on_keybind_ && on_keybind_(mods, sym);
 	}
 
+	void lock(wlr_surface* surface);
+	void unlock();
+
+	void set_drag_tree(wlr_scene_tree* t) { drag_tree_ = t; }
+	bool dragging() const { return dragging_; }
+	void move_drag_icon(double x, double y) {
+		if(drag_tree_) wlr_scene_node_set_position(&drag_tree_->node, x, y);
+	}
+
+	void set_idle_notifier(wlr_idle_notifier_v1* n) { idle_ = n; }
+	void activity() {
+		if(idle_) wlr_idle_notifier_v1_notify_activity(idle_, seat_);
+	}
+
+	void send_relative(const wlr_pointer_motion_event* ev) {
+		wlr_relative_pointer_manager_v1_send_relative_motion(
+			relative_,
+			seat_,
+			static_cast<uint64_t>(ev->time_msec) * 1000,
+			ev->delta_x,
+			ev->delta_y,
+			ev->unaccel_dx,
+			ev->unaccel_dy);
+	}
+
+	wlr_pointer_constraint_v1* constraint() const { return active_; }
+
 	static void handle_new_input(wl_listener* listener, void* data);
 	static void handle_request_set_cursor(wl_listener* listener, void* data);
 	static void handle_request_set_selection(wl_listener* listener, void* data);
@@ -88,7 +115,11 @@ public:
 private:
 	Seat() = default;
 	wlr_seat* seat_ = nullptr;
+
 	uint32_t caps_ = 0;
+	double lock_sx_ = 0, lock_sy_ = 0;
+	bool locked_ = false;
+	bool dragging_ = false;
 
 	const config::Config* cfg_ = nullptr;
 
@@ -96,8 +127,24 @@ private:
 	std::unique_ptr<Cursor> cursor_;
 
 	void keyboard_enter(wlr_surface* surface);
+	void update_constraint();
+	void restore_cursor_hint();
 
+	static void handle_request_start_drag(wl_listener* listener, void* data);
+	static void handle_start_drag(wl_listener* listener, void* data);
+	static void handle_drag_destroy(wl_listener* listener, void* data);
+	static void handle_new_constraint(wl_listener* listener, void* data);
+	static void handle_pointer_focus(wl_listener* listener, void* data);
+	static void handle_keyboard_focus(wl_listener* listener, void* data);
+	static void handle_constraint_destroy(wl_listener* listener, void* data);
+
+	wlr_relative_pointer_manager_v1* relative_ = nullptr;
+	wlr_pointer_constraints_v1* constraints_ = nullptr;
+	wlr_pointer_constraint_v1* active_ = nullptr;
 	wlr_layer_surface_v1* layer_focus_ = nullptr;
+	wlr_idle_notifier_v1* idle_ = nullptr;
+	wlr_scene_tree* drag_tree_ = nullptr;
+	wlr_surface* lock_surface_ = nullptr;
 	shell::Client* focused_ = nullptr;
 	shell::Shell* shell_ = nullptr;
 
@@ -111,6 +158,14 @@ private:
 	Listener request_set_shape_;
 	Listener request_set_selection_;
 	Listener request_set_primary_selection_;
+	Listener request_start_drag_;
+	Listener start_drag_;
+	Listener drag_destroy_;
+	Listener new_constraint_;
+	Listener pointer_focus_;
+	Listener keyboard_focus_;
+	Listener constraint_destroy_;
+
 	KeybindFn on_keybind_;
 };
 

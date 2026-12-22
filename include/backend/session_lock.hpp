@@ -32,10 +32,10 @@ private:
 
 	static void handle_new_lock(wl_listener* listener, void* data);
 	static void handle_new_surface(wl_listener* listener, void* data);
-	static void handle_new_unlock(wl_listener* listener, void* data);
-	static void handle_new_lock_destroy(wl_listener* listener, void* data);
-	static void handle_new_map(wl_listener* listener, void* data);
-	static void handle_new_surface_destroy(wl_listener* listener, void* data);
+	static void handle_unlock(wl_listener* listener, void* data);
+	static void handle_lock_destroy(wl_listener* listener, void* data);
+	static void handle_map(wl_listener* listener, void* data);
+	static void handle_surface_destroy(wl_listener* listener, void* data);
 
 	wlr_output_layout* layout_ = nullptr;
 	input::Seat* seat_ = nullptr;
@@ -52,4 +52,3 @@ private:
 };
 
 }  // namespace uwuwm
-

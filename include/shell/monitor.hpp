@@ -8,12 +8,15 @@ namespace uwuwm::shell {
 
 struct Monitor {
 	wlr_output* output = nullptr;
+	wlr_ext_workspace_group_handle_v1* group = nullptr;
+
 	Rect full{};
 	Rect usable{};
+
 	std::vector<Workspace> workspaces;
-	size_t current = 0;
 	Workspace& ws() { return workspaces[current]; }
+
+	size_t current = 0;
 };
 
 }  // namespace uwuwm::shell
-

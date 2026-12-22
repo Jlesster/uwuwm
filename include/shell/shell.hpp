@@ -26,7 +26,7 @@ public:
 		double sx = 0, sy = 0;
 	};
 	struct Hooks {
-		ClientFn map, unmap, destroy;
+		ClientFn map, unmap, destroy, activate;
 		std::function<Client*()> focused;
 		std::function<std::pair<double, double>()> cursor_pos;
 		std::function<void(Client*, uint32_t)> request_move;
@@ -34,6 +34,7 @@ public:
 		std::function<wlr_output*()> default_output;
 		std::function<wlr_box(wlr_output*)> output_box;
 		std::function<void(wlr_layer_surface_v1*)> layer_focus, layer_blur;
+		std::function<void(Monitor&, size_t)> active_workspace;
 	};
 
 	static std::unique_ptr<Shell> create(wl_display* display,
@@ -49,6 +50,8 @@ public:
 
 	Hit hit_test(double x, double y) const;
 
+	void reveal(Client* c);
+
 	const config::Config& config() const { return *cfg_; }
 	void apply_config(const config::Config& cfg);
 
@@ -63,6 +66,7 @@ public:
 	void reassign(Client* c);
 	void switch_workspace(size_t idx);
 	void move_to_workspace(Client* c, size_t idx);
+	void show_workspace(Monitor& m, size_t idx);
 
 	Client* neighbor(Client* from, int dir) const;
 	Client* client_under(double x, double y) const;
@@ -74,9 +78,13 @@ public:
 	void add_popup(wlr_xdg_popup* p);
 	void popup_destroyed(Popup* p);
 
+	void add_xwayland(wlr_xwayland_surface* xs);
+
 	void add_monitor(wlr_output* output);
 	void remove_monitor(wlr_output* output);
 	Monitor* monitor_for(wlr_output* output) const;
+
+	wlr_scene_tree* unmanaged_layer() const { return unmanaged_layer_; }
 
 	wlr_scene_tree* layer_tree(zwlr_layer_shell_v1_layer layer) const {
 		return shell_layers_[layer];
@@ -87,6 +95,7 @@ public:
 	static void handle_new_toplevel(wl_listener* listener, void* data);
 	static void handle_new_popup(wl_listener* listener, void* data);
 	static void handle_new_layer_surface(wl_listener* listener, void* data);
+	static void handle_new_decoration(wl_listener* listener, void* data);
 
 private:
 	Shell() = default;
@@ -97,15 +106,20 @@ private:
 	void insert(Client* c, Monitor& m, size_t idx, Client* target);
 	void detach(Client* c);
 
+	static void handle_request_activate(wl_listener* listener, void* data);
+	static void handle_workspace_commit(wl_listener* listener, void* data);
+
 	wlr_scene_tree* layer_for(const Client* c) const;
 	Client* insertion_target(Workspace& ws, Client* exclude);
 
 	wlr_xdg_shell* xdg_shell_ = nullptr;
+	wlr_ext_workspace_manager_v1* workspace_manager_ = nullptr;
 	wlr_layer_shell_v1* layer_shell_ = nullptr;
 	wlr_scene_tree* layer_ = nullptr;
 	wlr_scene_tree* windows_layer_ = nullptr;
 	wlr_scene_tree* fullscreen_layer_ = nullptr;
 	wlr_scene_tree* floating_layer_ = nullptr;
+	wlr_scene_tree* unmanaged_layer_ = nullptr;
 	wlr_scene_tree* shell_layers_[4] = {nullptr, nullptr, nullptr, nullptr};
 
 	std::vector<std::unique_ptr<Popup>> popups_;
@@ -116,6 +130,9 @@ private:
 	Listener new_toplevel_;
 	Listener new_popup_;
 	Listener new_layer_surface_;
+	Listener new_decoration_;
+	Listener request_activate_;
+	Listener workspace_commit_;
 };
 
 }  // namespace uwuwm::shell

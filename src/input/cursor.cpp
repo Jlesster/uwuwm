@@ -1,9 +1,7 @@
 #include "input/cursor.hpp"
 
 #include <linux/input-event-codes.h>
-#include <wayland-server-core.h>
 #include <wayland-server-protocol.h>
-#include <wayland-util.h>
 #include <algorithm>
 #include <memory>
 
@@ -47,12 +45,22 @@ void Cursor::attach(wlr_input_device* dev) {
 }
 
 void Cursor::process_motion(uint32_t time) {
+	owner_->move_drag_icon(cursor_->x, cursor_->y);
 	if(grab_ != Grab::None && grab_client_) {
 		update_grab();
 		return;
 	}
 
 	wlr_seat* seat = owner_->wlr();
+
+	auto& ps = seat->pointer_state;
+	if(ps.button_count > 0 && !owner_->dragging() && down_ &&
+	   ps.focused_surface == down_) {
+		wlr_seat_pointer_notify_motion(
+			seat, time, cursor_->x - down_x_, cursor_->y - down_y_);
+		return;
+	}
+
 	auto hit = owner_->hit_test(cursor_->x, cursor_->y);
 	if(!hit.surface) {
 		hover_ = nullptr;
@@ -61,7 +69,7 @@ void Cursor::process_motion(uint32_t time) {
 		return;
 	}
 
-	if(hit.client) {
+	if(hit.client && !owner_->dragging()) {
 		const bool entered = hit.client != hover_;
 		hover_ = hit.client;
 		if(hit.client != owner_->focused() && (entered || !soft_cursor_focus))
@@ -74,16 +82,43 @@ void Cursor::process_motion(uint32_t time) {
 
 void Cursor::handle_motion(wl_listener* listener, void* data) {
 	Cursor* self = wl_container_of(listener, self, motion_);
+	self->owner_->activity();
+
 	auto* ev = static_cast<wlr_pointer_motion_event*>(data);
-	wlr_cursor_move(
-		self->cursor_, &ev->pointer->base, ev->delta_x, ev->delta_y);
+
+	self->owner_->send_relative(ev);
+
+	double dx = ev->delta_x, dy = ev->delta_y;
+	auto* c = self->owner_->constraint();
+	if(c && self->grab_ == Grab::None) {
+		if(c->type == WLR_POINTER_CONSTRAINT_V1_LOCKED) return;
+
+		wlr_seat* seat = self->owner_->wlr();
+		const double sx = seat->pointer_state.sx;
+		const double sy = seat->pointer_state.sy;
+		double cx, cy;
+		if(wlr_region_confine(&c->region, sx, sy, sx + dx, sy + dy, &cx, &cy)) {
+			dx = cx - sx;
+			dy = cy - sy;
+		}
+	}
+	wlr_cursor_move(self->cursor_, &ev->pointer->base, dx, dy);
+
 	self->process_motion(ev->time_msec);
 }
 
 void Cursor::handle_motion_absolute(wl_listener* listener, void* data) {
 	Cursor* self = wl_container_of(listener, self, motion_absolute_);
+	self->owner_->activity();
+
 	auto* ev = static_cast<wlr_pointer_motion_absolute_event*>(data);
 	wlr_cursor_warp_absolute(self->cursor_, &ev->pointer->base, ev->x, ev->y);
+
+	auto* c = self->owner_->constraint();
+	if(self->grab_ == Grab::None && c &&
+	   c->type == WLR_POINTER_CONSTRAINT_V1_LOCKED)
+		return;
+
 	self->process_motion(ev->time_msec);
 }
 
@@ -91,10 +126,21 @@ void Cursor::handle_button(wl_listener* listener, void* data) {
 	Cursor* self = wl_container_of(listener, self, button_);
 	auto* ev = static_cast<wlr_pointer_button_event*>(data);
 
+	self->owner_->activity();
+	wlr_seat* seat = self->owner_->wlr();
+
 	if(self->grab_ != Grab::None) {
-		if(ev->state == WL_POINTER_BUTTON_STATE_RELEASED) self->end_grab();
+		if(ev->state == WL_POINTER_BUTTON_STATE_RELEASED) {
+			wlr_seat_pointer_notify_button(
+				seat, ev->time_msec, ev->button, ev->state);
+			self->end_grab();
+		}
 		return;
 	}
+
+	const bool first_press = ev->state == WL_POINTER_BUTTON_STATE_PRESSED &&
+							 seat->pointer_state.button_count == 0;
+	if(first_press) self->process_motion(ev->time_msec);
 
 	if(ev->state == WL_POINTER_BUTTON_STATE_PRESSED) {
 		auto hit = self->owner_->hit_test(self->cursor_->x, self->cursor_->y);
@@ -116,6 +162,14 @@ void Cursor::handle_button(wl_listener* listener, void* data) {
 		   self->owner_->handle_mousebind(mods, ev->button, hit.client))
 			return;
 	}
+
+	if(first_press) {
+		auto hit = self->owner_->hit_test(self->cursor_->x, self->cursor_->y);
+		self->down_ = hit.surface;
+		self->down_x_ = self->cursor_->x - hit.sx;
+		self->down_y_ = self->cursor_->y - hit.sy;
+	}
+
 	wlr_seat_pointer_notify_button(
 		self->owner_->wlr(), ev->time_msec, ev->button, ev->state);
 }
@@ -164,7 +218,7 @@ void Cursor::update_grab() {
 	b = grab_client_->constrain(b);
 
 	if(grab_edges_ & WLR_EDGE_LEFT) b.x = grab_box_.x + grab_box_.w - b.w;
-	if(grab_edges_ & WLR_EDGE_LEFT) b.y = grab_box_.y + grab_box_.h - b.h;
+	if(grab_edges_ & WLR_EDGE_TOP) b.y = grab_box_.y + grab_box_.h - b.h;
 	grab_client_->set_geometry(b);
 }
 
@@ -177,6 +231,7 @@ void Cursor::end_grab() {
 
 void Cursor::handle_axis(wl_listener* listener, void* data) {
 	Cursor* self = wl_container_of(listener, self, axis_);
+	self->owner_->activity();
 	auto* ev = static_cast<wlr_pointer_axis_event*>(data);
 	wlr_seat_pointer_notify_axis(self->owner_->wlr(),
 								 ev->time_msec,

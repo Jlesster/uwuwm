@@ -1,9 +1,12 @@
 #pragma once
+
 #include "backend/output.hpp"
+#include "backend/session_lock.hpp"
 #include "config/config.hpp"
 #include "core/actions.hpp"
 #include "input/seat.hpp"
 #include "shell/shell.hpp"
+#include "wayland/listener.hpp"
 #include "wayland/wayland_headers.hpp"
 
 #include <memory>
@@ -24,9 +27,21 @@ public:
 	static void handle_frame(wl_listener* listener, void* data);
 	static void handle_destroy(wl_listener* listener, void* data);
 	static void handle_request_state(wl_listener* listener, void* data);
+
 	bool handle_keybind(uint32_t mods, xkb_keysym_t sym);
 
 private:
+	struct Inhibitor {
+		UwUCore* core = nullptr;
+		Listener destroy;
+	};
+
+	static void handle_new_inhibitor(wl_listener* listener, void* data);
+	static void handle_inhibitor_destroy(wl_listener* listener, void* data);
+	static void handle_set_power_mode(wl_listener* listener, void* data);
+	static void handle_xwayland_ready(wl_listener* listener, void* data);
+	static void handle_new_xwayland_surface(wl_listener* listener, void* data);
+
 	wl_display* display_ = nullptr;
 	wl_event_loop* event_loop_ = nullptr;
 
@@ -34,12 +49,18 @@ private:
 	wlr_renderer* renderer_ = nullptr;
 	wlr_allocator* allocator_ = nullptr;
 	wlr_compositor* compositor_ = nullptr;
+	wlr_xwayland* xwayland_ = nullptr;
 	wlr_scene* scene_ = nullptr;
 	wlr_scene_output_layout* scene_layout_ = nullptr;
 	wlr_session* session_ = nullptr;
-
 	wlr_output_layout* output_layout_ = nullptr;
-	Listener new_output_{};
+	wlr_idle_notifier_v1* idle_notifier_ = nullptr;
+
+	Listener new_output_;
+	Listener new_inhibitor_;
+	Listener output_power_;
+	Listener xwayland_ready_;
+	Listener new_xwayland_surface_;
 
 	config::Config config_;
 	Actions actions_;
@@ -52,13 +73,11 @@ private:
 	std::vector<std::unique_ptr<Output>> outputs_{};
 	std::unique_ptr<input::Seat> seat_;
 	std::unique_ptr<shell::Shell> shell_;
-
-	// std::vector<Client>    clients_;
-	// std::vector<Workspace> workspaces_;
-
-	// LayoutManager layouts_;
+	std::unique_ptr<SessionLock> lock_;
 
 	const char* SOCKET_NAME = "";
+
 	int SOCKET = -1;
+	int inhibitors_ = 0;
 };
 }  // namespace uwuwm

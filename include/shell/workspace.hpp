@@ -2,6 +2,7 @@
 
 #include "shell/client.hpp"
 #include "shell/layout.hpp"
+#include "wayland/wayland_headers.hpp"
 
 #include <memory>
 #include <vector>
@@ -9,6 +10,8 @@
 namespace uwuwm::shell {
 
 struct Workspace {
+	wlr_ext_workspace_handle_v1* handle = nullptr;
+
 	std::vector<Client*> clients;
 	std::unique_ptr<Layout> layout = std::make_unique<DwindleLayout>();
 
@@ -22,4 +25,3 @@ struct Workspace {
 };
 
 }  // namespace uwuwm::shell
-

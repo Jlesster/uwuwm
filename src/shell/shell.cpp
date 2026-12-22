@@ -1,10 +1,12 @@
 #include "shell/shell.hpp"
+#include <wayland-protocols/ext-workspace-v1-enum.h>
 #include <wayland-server-core.h>
+#include <wayland-util.h>
 
 #include <algorithm>
-#include <chrono>
 #include <iostream>
 #include <memory>
+#include <string>
 #include <vector>
 #include "shell/client.hpp"
 #include "shell/layer_surface.hpp"
@@ -12,6 +14,7 @@
 #include "shell/monitor.hpp"
 #include "shell/popup.hpp"
 #include "shell/workspace.hpp"
+#include "shell/x_client.hpp"
 #include "wayland/wayland_headers.hpp"
 #include "wlr-layer-shell-unstable-v1-protocol.h"
 #include "wlr/types/wlr_xdg_decoration_v1.h"
@@ -34,17 +37,33 @@ std::unique_ptr<Shell> Shell::create(wl_display* display,
 	s->floating_layer_ = wlr_scene_tree_create(layer);
 	sl[ZWLR_LAYER_SHELL_V1_LAYER_TOP] = wlr_scene_tree_create(layer);
 	s->fullscreen_layer_ = wlr_scene_tree_create(layer);
+	s->unmanaged_layer_ = wlr_scene_tree_create(layer);
 	sl[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY] = wlr_scene_tree_create(layer);
 	s->xdg_shell_ = wlr_xdg_shell_create(display, 6);
 	if(!s->xdg_shell_) return nullptr;
 	s->layer_shell_ = wlr_layer_shell_v1_create(display, 4);
 	if(!s->layer_shell_) return nullptr;
 
+	auto* deco_mgr = wlr_xdg_decoration_manager_v1_create(display);
+	if(!deco_mgr) return nullptr;
+
+	auto* activation = wlr_xdg_activation_v1_create(display);
+	if(!activation) return nullptr;
+
+	s->workspace_manager_ = wlr_ext_workspace_manager_v1_create(display, 1);
+	if(!s->workspace_manager_) return nullptr;
+
 	s->new_toplevel_.connect(&s->xdg_shell_->events.new_toplevel,
 							 handle_new_toplevel);
 	s->new_popup_.connect(&s->xdg_shell_->events.new_popup, handle_new_popup);
 	s->new_layer_surface_.connect(&s->layer_shell_->events.new_surface,
 								  handle_new_layer_surface);
+	s->new_decoration_.connect(&deco_mgr->events.new_toplevel_decoration,
+							   handle_new_decoration);
+	s->request_activate_.connect(&activation->events.request_activate,
+								 handle_request_activate);
+	s->workspace_commit_.connect(&s->workspace_manager_->events.commit,
+								 handle_workspace_commit);
 	return s;
 }
 
@@ -52,7 +71,7 @@ void Shell::handle_new_toplevel(wl_listener* listener, void* data) {
 	Shell* self = wl_container_of(listener, self, new_toplevel_);
 	auto* toplevel = static_cast<wlr_xdg_toplevel*>(data);
 
-	auto c = Client::create(self, toplevel, self->windows_layer_);
+	auto c = XdgClient::create(self, toplevel, self->windows_layer_);
 	if(!c) {
 		std::cerr << "[ERROR] Failed to create client" << std::endl;
 		return;
@@ -91,6 +110,46 @@ void Shell::handle_new_layer_surface(wl_listener* listener, void* data) {
 		return;
 	}
 	self->layer_surfaces_.push_back(std::move(l));
+}
+
+void Shell::handle_new_decoration(wl_listener*, void* data) {
+	auto* deco = static_cast<wlr_xdg_toplevel_decoration_v1*>(data);
+	auto* tree = static_cast<wlr_scene_tree*>(deco->toplevel->base->data);
+	if(!tree || !tree->node.data) return;
+	auto* client = static_cast<Client*>(tree->node.data);
+	static_cast<XdgClient*>(client)->set_decoration(deco);
+}
+
+void Shell::handle_request_activate(wl_listener* listener, void* data) {
+	Shell* self = wl_container_of(listener, self, request_activate_);
+	auto* ev = static_cast<wlr_xdg_activation_v1_request_activate_event*>(data);
+	if(!ev->token->seat) return;
+
+	auto* toplevel = wlr_xdg_toplevel_try_from_wlr_surface(ev->surface);
+	if(!toplevel) return;
+	auto* tree = static_cast<wlr_scene_tree*>(toplevel->base->data);
+	if(!tree || !tree->node.data) return;
+
+	auto* c = static_cast<Client*>(tree->node.data);
+	if(c->mapped() && self->hooks.activate) self->hooks.activate(c);
+}
+
+void Shell::handle_workspace_commit(wl_listener* listener, void* data) {
+	Shell* self = wl_container_of(listener, self, workspace_commit_);
+	auto* ev = static_cast<wlr_ext_workspace_v1_commit_event*>(data);
+
+	wlr_ext_workspace_v1_request* req;
+	wl_list_for_each(req, ev->requests, link) {
+		if(req->type != WLR_EXT_WORKSPACE_V1_REQUEST_ACTIVATE) continue;
+		auto* target = req->activate.workspace;
+		if(!target) continue;
+
+		for(auto& m : self->monitors_)
+			for(size_t i = 0; i < m->workspaces.size(); ++i)
+				if(m->workspaces[i].handle == target &&
+				   self->hooks.active_workspace)
+					self->hooks.active_workspace(*m, i);
+	}
 }
 
 Monitor* Shell::monitor_at(double x, double y) const {
@@ -152,8 +211,8 @@ void Shell::client_mapped(Client* c) {
 		if(o->fullscreen()) set_fullscreen(o, false);
 
 	insert(c, *m, m->current, target);
-	if(c->toplevel()->requested.fullscreen) set_fullscreen(c, true);
-	if(c->toplevel()->parent) set_floating(c, true);
+	if(c->wants_fullscreen()) set_fullscreen(c, true);
+	if(c->wants_float()) set_floating(c, true);
 	arrange(*m);
 	if(hooks.map) hooks.map(c);
 }
@@ -203,7 +262,7 @@ void Shell::arrange(Monitor& m) {
 	Workspace& ws = m.ws();
 	ws.layout->arrange(ws, m.usable);
 	for(Client* c : ws.floating)
-		if(c->fullscreen()) c->set_geometry(c->box());
+		if(!c->fullscreen()) c->set_geometry(c->box());
 	for(Client* c : ws.all())
 		if(c->fullscreen()) c->set_fullscreen_geometry(m.full);
 }
@@ -222,8 +281,8 @@ void Shell::set_floating(Client* c, bool on) {
 		Rect r = c->box();
 		if(r.w <= 0 || r.h <= 0) {
 			const Rect& a = m.usable;
-			const wlr_box& geo = c->toplevel()->base->geometry;
-			const int bw = 2 & c->border_width();
+			const wlr_box& geo = c->preferred_size();
+			const int bw = 2 * c->border_width();
 			const int w =
 				std::clamp(geo.width > 0 ? geo.width : 640, 1, a.w) + bw;
 			const int h =
@@ -244,8 +303,7 @@ void Shell::set_floating(Client* c, bool on) {
 void Shell::set_fullscreen(Client* c, bool on) {
 	if(!c) return;
 	if(c->fullscreen() == on) {
-		if(c->toplevel()->base->initialized)
-			wlr_xdg_surface_schedule_configure(c->toplevel()->base);
+		c->refresh_configure();
 		return;
 	}
 
@@ -309,13 +367,26 @@ void Shell::toggle_layout() {
 	arrange(*m);
 }
 
+void Shell::show_workspace(Monitor& m, size_t idx) {
+	if(idx >= m.workspaces.size() || idx == m.current) return;
+	wlr_ext_workspace_handle_v1_set_active(m.ws().handle, false);
+	for(Client* c : m.ws().all()) c->set_visible(false);
+	m.current = idx;
+	for(Client* c : m.ws().all()) c->set_visible(true);
+	wlr_ext_workspace_handle_v1_set_active(m.ws().handle, true);
+	arrange(m);
+}
+
 void Shell::switch_workspace(size_t idx) {
-	Monitor* m = active_monitor();
-	if(!m || idx >= m->workspaces.size() || idx == m->current) return;
-	for(Client* c : m->ws().all()) c->set_visible(false);
-	m->current = idx;
-	for(Client* c : m->ws().all()) c->set_visible(true);
-	arrange(*m);
+	if(Monitor* m = active_monitor()) show_workspace(*m, idx);
+}
+
+void Shell::reveal(Client* c) {
+	if(!c || !c->monitor()) return;
+	Monitor& m = *c->monitor();
+	show_workspace(m, c->workspace());
+	for(Client* o : m.ws().all())
+		if(o != c && o->fullscreen()) set_fullscreen(o, false);
 }
 
 void Shell::move_to_workspace(Client* c, size_t idx) {
@@ -342,6 +413,11 @@ Client* Shell::neighbor(Client* from, int dir) const {
 void Shell::popup_destroyed(Popup* p) {
 	std::erase_if(
 		popups_, [p](const std::unique_ptr<Popup>& q) { return q.get() == p; });
+}
+
+void Shell::add_xwayland(wlr_xwayland_surface* xs) {
+	if(auto c = XClient::create(this, xs, windows_layer_))
+		clients_.push_back(std::move(c));
 }
 
 Shell::Hit Shell::hit_test(double x, double y) const {
@@ -413,6 +489,26 @@ void Shell::add_monitor(wlr_output* output) {
 	}
 	monitors_.push_back(std::move(m));
 	Monitor& added = *monitors_.back();
+
+	added.group =
+		wlr_ext_workspace_group_handle_v1_create(workspace_manager_, 0);
+	wlr_ext_workspace_group_handle_v1_output_enter(added.group, output);
+
+	for(size_t i = 0; i < added.workspaces.size(); ++i) {
+		const std::string name = std::to_string(i + 1);
+		const std::string id = std::string(output->name) + "-" + name;
+		auto* h = wlr_ext_workspace_handle_v1_create(
+			workspace_manager_,
+			id.c_str(),
+			EXT_WORKSPACE_HANDLE_V1_WORKSPACE_CAPABILITIES_ACTIVATE);
+		wlr_ext_workspace_handle_v1_set_group(h, added.group);
+		wlr_ext_workspace_handle_v1_set_name(h, name.c_str());
+		const uint32_t coord = static_cast<uint32_t>(i);
+		wlr_ext_workspace_handle_v1_set_coordinates(h, &coord, 1);
+		wlr_ext_workspace_handle_v1_set_active(h, i == added.current);
+		added.workspaces[i].handle = h;
+	}
+
 	for(auto& c : clients_)
 		if(c->mapped() && !c->monitor())
 			insert(c.get(), added, c->workspace(), nullptr);
@@ -432,6 +528,10 @@ void Shell::remove_monitor(wlr_output* output) {
 	if(it == monitors_.end()) return;
 	const std::unique_ptr<Monitor> dead = std::move(*it);
 	monitors_.erase(it);
+
+	for(auto& ws : dead->workspaces)
+		wlr_ext_workspace_handle_v1_destroy(ws.handle);
+	wlr_ext_workspace_group_handle_v1_destroy(dead->group);
 
 	Monitor* next = monitors_.empty() ? nullptr : monitors_.front().get();
 	if(next) arrange_layers(next->output);
