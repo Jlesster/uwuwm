@@ -1,5 +1,6 @@
 #pragma once
 
+#include "shell/easing.hpp"
 #include "wayland/wayland_headers.hpp"
 
 #include <cstddef>
@@ -103,8 +104,10 @@ struct ClientRule {
 };
 
 struct Config {
-
 	// appearance
+	anim::Curve anim_curve = anim::Curve::OutExpo;
+	bool anim_enabled = true;
+	int anim_duration = 250;
 	int gap = 8;
 	int outer_gap = 8;
 	int border_width = 2;

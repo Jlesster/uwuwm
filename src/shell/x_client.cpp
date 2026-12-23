@@ -109,7 +109,8 @@ void XClient::handle_request_configure(wl_listener* listener, void* data) {
 	} else if(self->floating_ && !self->fullscreen_) {
 		const int b = self->border_width_;
 		self->set_geometry(
-			{ev->x - b, ev->y - b, ev->width + 2 * b, ev->height + 2 * b});
+			{ev->x - b, ev->y - b, ev->width + 2 * b, ev->height + 2 * b},
+			false);
 	} else {
 		self->refresh_configure();
 	}

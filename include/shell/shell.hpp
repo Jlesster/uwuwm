@@ -28,7 +28,7 @@ public:
 		double sx = 0, sy = 0;
 	};
 	struct Hooks {
-		ClientFn map, unmap, destroy, activate;
+		ClientFn map, unmap, destroy, activate, opened;
 		std::function<Client*()> focused;
 		std::function<std::pair<double, double>()> cursor_pos;
 		std::function<void(Client*, uint32_t)> request_move;
@@ -37,6 +37,7 @@ public:
 		std::function<wlr_box(wlr_output*)> output_box;
 		std::function<void(wlr_layer_surface_v1*)> layer_focus, layer_blur;
 		std::function<void(Monitor&, size_t)> active_workspace;
+		std::function<void(Monitor&, size_t previous)> workspace_changed;
 	};
 
 	static std::unique_ptr<Shell> create(wl_display* display,
@@ -82,8 +83,12 @@ public:
 	void toggle_layout();
 	void toggle_split(Client* c);
 	void set_fullscreen(Client* c, bool on);
-	void set_floating(Client* c, bool on);
+	void set_maximized(Client* c, bool on);
+	void set_floating(Client* c, bool on, bool resize = true);
 	void adjust_ratio(Client* c, float delta);
+
+	void lift(Client* c);
+	void drop(Client* c);
 
 	void add_popup(wlr_xdg_popup* p);
 	void popup_destroyed(Popup* p);
@@ -102,6 +107,8 @@ public:
 	void arrange_layers(wlr_output* output);
 	void layer_destroyed(LayerSurface* l);
 
+	bool tick_animations();
+
 	static void handle_new_toplevel(wl_listener* listener, void* data);
 	static void handle_new_popup(wl_listener* listener, void* data);
 	static void handle_new_layer_surface(wl_listener* listener, void* data);
@@ -118,7 +125,7 @@ private:
 
 	bool pad_shown(const std::string& name, const Monitor& m) const;
 	void show_pad_client(Client* c, Monitor& m);
-	void hide_client(Client* c);
+	void hide_client(Client* c, bool animate = false);
 
 	static void handle_request_activate(wl_listener* listener, void* data);
 	static void handle_workspace_commit(wl_listener* listener, void* data);

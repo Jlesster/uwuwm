@@ -205,6 +205,7 @@ void Seat::focus(shell::Client* c, bool raise) {
 	if(!c) {
 		if(!layer_focus_ && !locked_)
 			wlr_seat_keyboard_notify_clear_focus(seat_);
+		if(on_focus_) on_focus_(nullptr);
 		return;
 	}
 
@@ -214,6 +215,7 @@ void Seat::focus(shell::Client* c, bool raise) {
 	if(raise) c->raise();
 	c->activate(true);
 	if(!layer_focus_) keyboard_enter(c->surface());
+	if(on_focus_) on_focus_(c);
 }
 
 void Seat::refocus(shell::Client* except) {

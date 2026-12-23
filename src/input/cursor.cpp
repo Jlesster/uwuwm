@@ -177,8 +177,11 @@ void Cursor::handle_button(wl_listener* listener, void* data) {
 
 void Cursor::begin_grab(shell::Client* c, Grab mode, uint32_t edges) {
 	shell::Shell* shell = owner_->shell();
-	if(!shell || c->fullscreen()) return;
-	if(!c->floating()) shell->set_floating(c, true);
+	if(!shell || c->fullscreen() || c->maximized()) return;
+	if(!c->floating()) {
+		if(mode == Grab::Move) shell->lift(c);
+		else shell->set_floating(c, true, false);
+	}
 
 	grab_ = mode;
 	grab_client_ = c;
@@ -226,11 +229,14 @@ void Cursor::update_grab() {
 
 	if(grab_edges_ & WLR_EDGE_LEFT) b.x = grab_box_.x + grab_box_.w - b.w;
 	if(grab_edges_ & WLR_EDGE_TOP) b.y = grab_box_.y + grab_box_.h - b.h;
-	grab_client_->set_geometry(b);
+	grab_client_->set_geometry(b, false);
 }
 
 void Cursor::end_grab() {
-	if(grab_client_ && owner_->shell()) owner_->shell()->reassign(grab_client_);
+	if(shell::Shell* shell = owner_->shell(); shell && grab_client_) {
+		if(grab_client_->lifted()) shell->drop(grab_client_);
+		else shell->reassign(grab_client_);
+	}
 	grab_ = Grab::None;
 	grab_client_ = nullptr;
 	process_motion(0);

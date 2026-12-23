@@ -1,9 +1,11 @@
 #include "shell/client.hpp"
 #include <wayland-server-core.h>
 #include <wayland-util.h>
+#include <chrono>
 #include <memory>
 
 #include "config/config.hpp"
+#include "shell/easing.hpp"
 #include "shell/shell.hpp"
 #include "wayland/wayland_headers.hpp"
 #include "wlr/types/wlr_xdg_decoration_v1.h"
@@ -84,6 +86,76 @@ void Client::paint() {
 		Round o{surface(), w, h, r};
 		wlr_scene_node_for_each_buffer(&content_->node, round_buffer, &o);
 	}
+}
+
+void Client::start_animation(Rect from, const Rect& to) {
+	const config::Config& cfg = owner_->config();
+	if(!cfg.anim_enabled || cfg.anim_duration <= 0 || !visible()) {
+		anim_.active = false;
+		return;
+	}
+
+	if(anim_.active && anim_.to == to) {
+		show(from);
+		return;
+	}
+
+	if(from.w <= 0 || from.h <= 0)
+		from = {to.x + to.w / 10, to.y + to.h / 10, to.w * 4 / 5, to.h * 4 / 5};
+
+	anim_ = {from, to, std::chrono::steady_clock::now(), from != to};
+	if(anim_.active) show(from);
+}
+
+bool Client::tick_animation(std::chrono::steady_clock::time_point now) {
+	if(!anim_.active) return false;
+	const config::Config& cfg = owner_->config();
+
+	const std::chrono::duration<float, std::milli> elapsed = now - anim_.start;
+	float t = elapsed.count() / std::max(1, cfg.anim_duration);
+	if(t >= 1.0f || !tree_->node.enabled) {
+		t = 1.0f;
+		anim_.active = false;
+	}
+
+	const float k = anim::ease(cfg.anim_curve, t);
+	auto mix = [k](int a, int b) {
+		return static_cast<int>(std::lround(std::lerp(float(a), float(b), k)));
+	};
+
+	const Rect &a = anim_.from, &b = anim_.to;
+	show({mix(a.x, b.x),
+		  mix(a.y, b.y),
+		  std::max(1, mix(a.w, b.w)),
+		  std::max(1, mix(a.h, b.h))});
+	if(!anim_.active) settle();
+	return anim_.active;
+}
+
+void Client::slide_in(int dx, int dy) {
+	const Rect home = rest();
+	set_visible(true);
+	const config::Config& cfg = owner_->config();
+	if(!cfg.anim_enabled || cfg.anim_duration <= 0) return;
+
+	const Rect from{home.x + dx, home.y + dy, home.w, home.h};
+	anim_ = {from, home, std::chrono::steady_clock::now(), true};
+	show(from);
+}
+
+void Client::slide_out(int dx, int dy) {
+	if(!visible()) return;
+	const config::Config& cfg = owner_->config();
+	if(!cfg.anim_enabled || cfg.anim_duration <= 0) return;
+
+	home_ = rest();
+	leaving_ = true;
+	anim_ = {
+		drawn(),
+		{home_.x + dx, home_.y + dy, home_.w, home_.h},
+		std::chrono::steady_clock::now(),
+		true
+	};
 }
 
 std::unique_ptr<Client> XdgClient::create(Shell* owner,

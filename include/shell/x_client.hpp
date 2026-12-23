@@ -41,6 +41,9 @@ protected:
 	void send_fullscreen(bool on) override {
 		wlr_xwayland_surface_set_fullscreen(xs_, on);
 	}
+	void send_maximized(bool on) override {
+		wlr_xwayland_surface_set_maximized(xs_, on, on);
+	}
 	void send_tiled(bool) override {}
 	wlr_box clip_box() const override { return {0, 0, inner_w_, inner_h_}; }
 	void sync_position(int x, int y) override {
@@ -75,4 +78,3 @@ private:
 };
 
 }  // namespace uwuwm::shell
-

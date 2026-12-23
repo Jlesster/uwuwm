@@ -71,6 +71,28 @@ const char* set(lua_State* L, Config& c) {
 	return nullptr;
 }
 
+constexpr const char* kCurves[] = {"linear",
+								   "in_quad",
+								   "out_quad",
+								   "in_out_quad",
+								   "in_expo",
+								   "out_expo",
+								   "in_out_expo"};
+
+const char* set_curve(lua_State* L, Config& c) {
+	const char* s = lua_type(L, 3) == LUA_TSTRING ? lua_tostring(L, 3) : "";
+	for(size_t i = 0; i < std::size(kCurves); ++i)
+		if(!std::strcmp(s, kCurves[i])) {
+			c.anim_curve = static_cast<uwuwm::anim::Curve>(i);
+			return nullptr;
+		}
+	return "linear, or in_/out_/in_out_ followed by quad or expo";
+}
+
+void get_curve(lua_State* L, const Config& c) {
+	lua_pushstring(L, kCurves[static_cast<size_t>(c.anim_curve)]);
+}
+
 const char* set_layout(lua_State* L, Config& c) {
 	const char* s = lua_type(L, 3) == LUA_TSTRING ? lua_tostring(L, 3) : "";
 	if(std::strcmp(s, "dwindle") && std::strcmp(s, "master-stack"))
@@ -183,6 +205,10 @@ const Option kOptions[] = {
 	{"window", "rounding", set_rounding, get_rounding				 },
 	OPT("layout", "smart_gaps", smart_gaps),
 	OPT("layout", "connected", connected),
+
+	OPT("anim", "enabled", anim_enabled),
+	OPT("anim", "duration", anim_duration, 0, 2000),
+	{"anim",   "curve",	   set_curve,	 get_curve					 },
 };
 
 #undef OPT
@@ -369,9 +395,59 @@ int l_rule(lua_State* L) {
 }
 
 int l_autostart(lua_State* L) {
-	const char* cmd = luaL_checkstring(L, 1);
-	self(L)->config.autostart.emplace_back(cmd);
+	Runtime* rt = self(L);
+	const bool list = lua_istable(L, 1);
+	if(!list) luaL_checktype(L, 1, LUA_TSTRING);
+	if(!rt->loading())
+		return luaL_error(L, "uwu.autostart only works while the config loads");
+
+	auto& out = rt->config.autostart;
+	if(!list) {
+		out.emplace_back(lua_tostring(L, 1));
+		return 0;
+	}
+
+	const auto n = static_cast<lua_Integer>(lua_rawlen(L, 1));
+	lua_Integer seen = 0;
+	lua_pushnil(L);
+	while(lua_next(L, 1)) {
+		if(!lua_isinteger(L, -2) || lua_type(L, -1) != LUA_TSTRING)
+			return luaL_error(L, "uwu.autostart expects a list of strings");
+		++seen;
+		lua_pop(L, 1);
+	}
+	if(seen != n) return luaL_error(L, "uwu.autostart: the list has holes");
+
+	for(lua_Integer i = 1; i <= n; ++i) {
+		lua_rawgeti(L, 1, i);
+		out.emplace_back(lua_tostring(L, -1));
+		lua_pop(L, 1);
+	}
 	return 0;
+}
+
+constexpr const char* kEvents[] = {"startup",
+								   "reload",
+								   "window_open",
+								   "window_close",
+								   "window_focus",
+								   "workspace"};
+static_assert(std::size(kEvents) == size_t(Event::Type::Count));
+
+int l_on(lua_State* L) {
+	Runtime* rt = self(L);
+	const char* name = luaL_checkstring(L, 1);
+	luaL_checktype(L, 2, LUA_TFUNCTION);
+	if(!rt->loading())
+		return luaL_error(L, "uwu.on only works while the config loads");
+
+	for(size_t i = 0; i < std::size(kEvents); ++i) {
+		if(std::strcmp(name, kEvents[i])) continue;
+		lua_pushvalue(L, 2);
+		rt->on(static_cast<Event::Type>(i), luaL_ref(L, LUA_REGISTRYINDEX));
+		return 0;
+	}
+	return luaL_error(L, "uwu.on: unknown event \"%s\"", name);
 }
 
 int l_spawn(lua_State* L) {
@@ -552,26 +628,53 @@ int l_client_toggle(lua_State* L) {
 	return 0;
 }
 
-void push_client(lua_State* L, const Runtime& rt, shell::Client* c) {
-	lua_createtable(L, 0, 7);
-	lua_pushinteger(L, static_cast<lua_Integer>(c->id()));
+void push_info(lua_State* L, const ClientInfo& c) {
+	lua_createtable(L, 0, 9);
+	lua_pushinteger(L, static_cast<lua_Integer>(c.id));
 	lua_setfield(L, -2, "id");
-	lua_pushstring(L, c->app_id());
+	lua_pushstring(L, c.app_id.c_str());
 	lua_setfield(L, -2, "app_id");
-	lua_pushstring(L, c->title());
+	lua_pushstring(L, c.title.c_str());
 	lua_setfield(L, -2, "title");
-	lua_pushinteger(L, static_cast<lua_Integer>(c->workspace() + 1));
+	lua_pushinteger(L, static_cast<lua_Integer>(c.workspace + 1));
 	lua_setfield(L, -2, "workspace");
-	lua_pushboolean(L, c->floating());
+	lua_pushboolean(L, c.floating);
 	lua_setfield(L, -2, "floating");
-	lua_pushboolean(L, c->fullscreen());
+	lua_pushboolean(L, c.fullscreen);
 	lua_setfield(L, -2, "fullscreen");
-	lua_pushboolean(L, c == rt.host().focused());
+	lua_pushboolean(L, c.maximized);
+	lua_setfield(L, -2, "maximized");
+	lua_pushboolean(L, c.focused);
 	lua_setfield(L, -2, "focused");
-
-	if(!c->pad().empty()) {
-		lua_pushstring(L, c->pad().c_str());
+	if(!c.scratchpad.empty()) {
+		lua_pushstring(L, c.scratchpad.c_str());
 		lua_setfield(L, -2, "scratchpad");
+	}
+}
+
+void push_client(lua_State* L, const Runtime& rt, shell::Client* c) {
+	push_info(L, snapshot(*c, c == rt.host().focused()));
+}
+
+// pushes the handler's argument, returns how many values
+int push_payload(lua_State* L, const Event& ev) {
+	switch(ev.type) {
+		case Event::Type::WindowOpen:
+		case Event::Type::WindowClose:
+		case Event::Type::WindowFocus:
+			if(ev.window) push_info(L, *ev.window);
+			else lua_pushnil(L);
+			return 1;
+		case Event::Type::Workspace:
+			lua_createtable(L, 0, 3);
+			lua_pushinteger(L, static_cast<lua_Integer>(ev.workspace + 1));
+			lua_setfield(L, -2, "workspace");
+			lua_pushinteger(L, static_cast<lua_Integer>(ev.previous + 1));
+			lua_setfield(L, -2, "previous");
+			lua_pushstring(L, ev.monitor.c_str());
+			lua_setfield(L, -2, "monitor");
+			return 1;
+		default: return 0;
 	}
 }
 
@@ -736,6 +839,7 @@ void add_actions(lua_State* L, Runtime* rt) {
 	add_deferred(L, rt, "resize", l_client_action, "resize_window");
 	add_deferred(L, rt, "float", l_client_toggle, "toggle_float");
 	add_deferred(L, rt, "fullscreen", l_client_toggle, "fullscreen");
+	add_deferred(L, rt, "maximize", l_client_toggle, "maximize");
 	add_deferred(L, rt, "next", l_action, "focus_next");
 	add_deferred(L, rt, "prev", l_action, "focus_prev");
 	add_action(L, rt, "focused", l_client_focused);
@@ -764,6 +868,18 @@ void add_actions(lua_State* L, Runtime* rt) {
 	add_deferred(L, rt, "quit", l_action, "quit");
 }
 
+int namespace_call(lua_State* L) {
+	luaL_checktype(L, 2, LUA_TTABLE);
+	lua_pushnil(L);
+	while(lua_next(L, 2)) {
+		lua_pushvalue(L, -2);
+		lua_pushvalue(L, -2);
+		lua_settable(L, 1);
+		lua_pop(L, 1);
+	}
+	return 0;
+}
+
 void add_namespace(lua_State* L,
 				   Runtime* rt,
 				   const char* ns,
@@ -781,6 +897,8 @@ void add_namespace(lua_State* L,
 	lua_pushstring(L, ns);
 	lua_pushcclosure(L, newindex, 2);
 	lua_setfield(L, -2, "__newindex");
+	lua_pushcfunction(L, namespace_call);
+	lua_setfield(L, -2, "__call");
 	lua_setmetatable(L, -2);
 	lua_setfield(L, -2, ns);
 }
@@ -804,6 +922,20 @@ int traceback(lua_State* L) {
 }
 
 }  // namespace
+
+ClientInfo snapshot(const shell::Client& c, bool focused) {
+	return {
+		.id = c.id(),
+		.app_id = c.app_id(),
+		.title = c.title(),
+		.scratchpad = c.pad(),
+		.workspace = c.workspace(),
+		.floating = c.floating(),
+		.fullscreen = c.fullscreen(),
+		.focused = focused,
+		.maximized = c.maximized(),
+	};
+}
 
 std::string config_path() {
 	if(const char* x = std::getenv("XDG_CONFIG_HOME"); x && *x)
@@ -858,13 +990,14 @@ bool Runtime::run(const std::string& path, std::string& error) {
 	config.outputs.clear();
 
 	lua_newtable(L_);  // uwu
-	for(const char* ns : {"window", "layout", "workspace", "input"})
+	for(const char* ns : {"window", "layout", "workspace", "input", "anim"})
 		add_namespace(L_, this, ns, option_index, option_newindex);
 	add_namespace(L_, this, "monitors", nullptr, monitors_newindex);
 	add_function(L_, this, "autostart", l_autostart);
 	add_deferred(L_, this, "spawn", l_spawn);
 	add_function(L_, this, "bind", l_bind);
 	add_function(L_, this, "rule", l_rule);
+	add_function(L_, this, "on", l_on);
 	add_actions(L_, this);
 	lua_setglobal(L_, "uwu");
 
@@ -887,18 +1020,39 @@ bool Runtime::run(const std::string& path, std::string& error) {
 	return true;
 }
 
-void Runtime::call(int ref, std::optional<shell::Client*> under) {
-	under_ = under;
-	lua_pushcfunction(L_, traceback);
-	lua_rawgeti(L_, LUA_REGISTRYINDEX, ref);
+void Runtime::pcall(int nargs, const char* what) {
 	lua_sethook(L_, budget_hook, LUA_MASKCOUNT, kBudget);
-	if(lua_pcall(L_, 0, 0, -2) != LUA_OK) {
-		std::cerr << "[ERROR] bind: " << lua_tostring(L_, -1) << std::endl;
+	if(lua_pcall(L_, nargs, 0, -(nargs + 2)) != LUA_OK) {
+		std::cerr << "[ERROR] " << what << ": " << lua_tostring(L_, -1)
+				  << std::endl;
 		lua_pop(L_, 1);
 	}
 	lua_sethook(L_, nullptr, 0, 0);
 	lua_pop(L_, 1);
+}
+
+void Runtime::call(int ref, std::optional<shell::Client*> under) {
+	under_ = under;
+	lua_pushcfunction(L_, traceback);
+	lua_rawgeti(L_, LUA_REGISTRYINDEX, ref);
+	pcall(0, "bind");
 	under_.reset();
+}
+
+void Runtime::emit(const Event& ev) {
+	const bool about_window = ev.type == Event::Type::WindowOpen ||
+							  ev.type == Event::Type::WindowClose ||
+							  ev.type == Event::Type::WindowFocus;
+	for(int ref : handlers_[size_t(ev.type)]) {
+		// a closed window resolves to nullptr, never to the focused one
+		if(about_window)
+			under_ = ev.window ? host_.find(ev.window->id) : nullptr;
+		lua_pushcfunction(L_, traceback);
+		lua_rawgeti(L_, LUA_REGISTRYINDEX, ref);
+		const int n = push_payload(L_, ev);
+		pcall(n, kEvents[size_t(ev.type)]);
+		under_.reset();
+	}
 }
 
 }  // namespace uwuwm::lua

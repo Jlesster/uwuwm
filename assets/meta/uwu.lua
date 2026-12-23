@@ -15,6 +15,7 @@ uwu = {}
 ---@field bottom_left? integer
 
 ---@class (exact) uwu.Window
+---@overload fun(opts: table)
 ---@field border_width integer 0-100
 ---@field border_focused uwu.Color
 ---@field border_unfocused uwu.Color
@@ -22,6 +23,7 @@ uwu = {}
 uwu.window = {}
 
 ---@class (exact) uwu.Layout
+---@overload fun(opts: table)
 ---@field default uwu.LayoutName
 ---@field gap integer gap between windows, 0-500
 ---@field outer_gap integer gap at screen edges, 0-500
@@ -43,6 +45,7 @@ function uwu.layout.toggle_split(id) end
 function uwu.layout.ratio(percent, id) end
 
 ---@class (exact) uwu.Workspace
+---@overload fun(opts: table)
 ---@field count integer 1-32
 uwu.workspace = {}
 
@@ -59,6 +62,7 @@ function uwu.workspace.move(n, id) end
 function uwu.workspace.current() end
 
 ---@class (exact) uwu.Input
+---@overload fun(opts: table)
 ---@field kb_layout string
 ---@field kb_variant string
 ---@field kb_options string
@@ -87,10 +91,22 @@ uwu.input = {}
 ---@type table<string, uwu.MonitorRule?>
 uwu.monitors = {}
 
----Run a command once, at compositor startup.
----@param cmd string
----@return uwu.Callback
+---Run once at compositor startup. A list runs each command separately.
+---@param cmd string|string[]
 function uwu.autostart(cmd) end
+
+---@alias uwu.WindowEvent "window_open"|"window_close"|"window_focus"
+
+---@class (exact) uwu.WorkspaceEvent
+---@field workspace integer 1-based
+---@field previous integer
+---@field monitor string
+
+---@overload fun(event: uwu.WindowEvent, fn: fun(w?: uwu.ClientInfo))
+---@overload fun(event: "workspace", fn: fun(e: uwu.WorkspaceEvent))
+---@param event "startup"|"reload"
+---@param fn fun()
+function uwu.on(event, fn) end
 
 ---Run a command now. Not allowed at the top level.
 ---@param cmd string
@@ -125,6 +141,7 @@ function uwu.quit() end
 ---@field workspace integer 1-based
 ---@field floating boolean
 ---@field fullscreen boolean
+---@field maximized boolean
 ---@field focused boolean
 ---@field scratchpad? string
 
@@ -161,6 +178,12 @@ function uwu.client.float(id, on) end
 ---@param on? boolean leave out to toggle
 ---@return uwu.Callback
 function uwu.client.fullscreen(id, on) end
+
+---Fill the tiled area, keeping gaps, borders and bars.
+---@param id? integer
+---@param on? boolean leave out to toggle
+---@return uwu.Callback
+function uwu.client.maximize(id, on) end
 
 ---@return uwu.Callback
 function uwu.client.next() end

@@ -18,6 +18,7 @@ Config Config::defaults() {
 	b.bind(meta | kShift, XKB_KEY_Page_Up, {"toggle_layout"});
 	b.bind(meta | kShift, XKB_KEY_space, {"toggle_float"});
 	b.bind(meta, XKB_KEY_f, {"fullscreen"});
+	b.bind(meta | kShift, XKB_KEY_f, {"maximize"});
 	b.bind(meta, XKB_KEY_j, {"focus_next"});
 	b.bind(meta, XKB_KEY_k, {"focus_prev"});
 

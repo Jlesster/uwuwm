@@ -29,6 +29,10 @@ public:
 		on_mousebind_ = std::move(fn);
 	}
 
+	void set_focus_listener(std::function<void(shell::Client*)> fn) {
+		on_focus_ = std::move(fn);
+	}
+
 	static std::unique_ptr<Seat> create(wl_display* display,
 										wlr_backend* backend,
 										wlr_output_layout* layout);
@@ -133,6 +137,8 @@ private:
 	std::unique_ptr<Keyboard> kb_;
 	std::unique_ptr<Cursor> cursor_;
 	std::vector<std::unique_ptr<Pointer>> pointers_;
+	std::vector<shell::Client*> mru_;
+	std::function<void(shell::Client*)> on_focus_;
 
 	void keyboard_enter(wlr_surface* surface);
 	void update_constraint();
@@ -156,8 +162,6 @@ private:
 	wlr_surface* lock_surface_ = nullptr;
 	shell::Client* focused_ = nullptr;
 	shell::Shell* shell_ = nullptr;
-
-	std::vector<shell::Client*> mru_;
 
 	HitFn hit_fn_;
 	MouseBindFn on_mousebind_;

@@ -44,6 +44,7 @@ private:
 	static void handle_set_power_mode(wl_listener* listener, void* data);
 	static void handle_xwayland_ready(wl_listener* listener, void* data);
 	static void handle_new_xwayland_surface(wl_listener* listener, void* data);
+	static int flush_events(void* data);
 
 	wl_display* display_ = nullptr;
 	wl_event_loop* event_loop_ = nullptr;
@@ -55,6 +56,7 @@ private:
 	wlr_xwayland* xwayland_ = nullptr;
 	wlr_allocator* allocator_ = nullptr;
 	wlr_compositor* compositor_ = nullptr;
+	wl_event_source* event_timer_ = nullptr;
 	wlr_output_layout* output_layout_ = nullptr;
 	wlr_idle_notifier_v1* idle_notifier_ = nullptr;
 	wlr_scene_output_layout* scene_layout_ = nullptr;
@@ -76,6 +78,10 @@ private:
 	void set_lua_host();
 	void reload_config();
 
+	void queue_event(lua::Event ev);
+	void queue_window_event(lua::Event::Type type, shell::Client* c);
+
+	std::vector<lua::Event> events_;
 	std::vector<std::unique_ptr<Output>> outputs_{};
 	std::unique_ptr<lua::Runtime> runtime_;
 	std::unique_ptr<config::Watcher> watcher_;

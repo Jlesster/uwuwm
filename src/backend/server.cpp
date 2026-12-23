@@ -8,6 +8,7 @@
 #include "input/seat.hpp"
 #include "lua/runtime.hpp"
 #include "scenefx/render/fx_renderer/fx_renderer.h"
+#include "shell/client.hpp"
 #include "wayland/wayland_headers.hpp"
 #include "wlr-output-power-management-unstable-v1-protocol.h"
 #include "wlr/backend/session.h"
@@ -115,6 +116,8 @@ bool UwUCore::init() {
 	}
 
 	event_loop_ = wl_display_get_event_loop(display_);
+	event_timer_ = wl_event_loop_add_timer(event_loop_, flush_events, this);
+
 	backend_ = wlr_backend_autocreate(event_loop_, &session_);
 	if(!backend_) {
 		std::cerr << "[ERROR] Failed to create backend" << std::endl;
@@ -241,6 +244,7 @@ bool UwUCore::init() {
 
 	shell_->hooks.map = [this](shell::Client* c) { seat_->focus(c); };
 	shell_->hooks.unmap = [this](shell::Client* c) {
+		queue_window_event(lua::Event::Type::WindowClose, c);
 		seat_->cursor()->release(c);
 		if(seat_->focused() == c) seat_->refocus(c);
 	};
@@ -278,6 +282,21 @@ bool UwUCore::init() {
 		shell_->show_workspace(m, idx);
 		seat_->refocus();
 	};
+	shell_->hooks.opened = [this](shell::Client* c) {
+		queue_window_event(lua::Event::Type::WindowOpen, c);
+	};
+	shell_->hooks.workspace_changed = [this](shell::Monitor& m,
+											 size_t previous) {
+		queue_event({.type = lua::Event::Type::Workspace,
+					 .workspace = m.current,
+					 .previous = previous,
+					 .monitor = m.output->name});
+	};
+
+	// focus event for lua
+	seat_->set_focus_listener([this](shell::Client* c) {
+		queue_window_event(lua::Event::Type::WindowFocus, c);
+	});
 
 	// put hooks before this pls n thx future me
 	seat_->set_shell(shell_.get());
@@ -330,6 +349,7 @@ void UwUCore::reload_config() {
 	if(!next) {
 		if(!error.empty())
 			notify("uwuwm: config error, keeping the old one", error, true);
+		queue_event({.type = lua::Event::Type::Reload});
 		return;
 	}
 
@@ -340,6 +360,26 @@ void UwUCore::reload_config() {
 	config_ = runtime_->config;
 	apply_config();
 	notify("uwuwm", "config reloaded");
+}
+
+void UwUCore::queue_event(lua::Event ev) {
+	if(!event_timer_ || !runtime_ || !runtime_->wants(ev.type)) return;
+	if(events_.empty()) wl_event_source_timer_update(event_timer_, 1);
+	events_.push_back(std::move(ev));
+}
+
+void UwUCore::queue_window_event(lua::Event::Type type, shell::Client* c) {
+	lua::Event ev{.type = type};
+	if(c) ev.window = lua::snapshot(*c, c == seat_->focused());
+	queue_event(std::move(ev));
+}
+
+int UwUCore::flush_events(void* data) {
+	auto* self = static_cast<UwUCore*>(data);
+	const auto batch = std::exchange(self->events_, {});
+	for(const auto& ev : batch)
+		if(self->runtime_) self->runtime_->emit(ev);
+	return 0;
 }
 
 void UwUCore::run() {
@@ -358,6 +398,8 @@ void UwUCore::run() {
 
 	for(const auto& cmd : config_.autostart) spawn(cmd);
 
+	queue_event({.type = lua::Event::Type::Startup});
+
 	if(!config_error_.empty())
 		notify("uwuwm: config error, using defaults", config_error_, true, 3);
 
@@ -366,20 +408,28 @@ void UwUCore::run() {
 
 void UwUCore::cleanup() {
 	watcher_.reset();
+
 	if(xwayland_) {
 		xwayland_ready_.disconnect();
 		new_xwayland_surface_.disconnect();
 		wlr_xwayland_destroy(xwayland_);
 		xwayland_ = nullptr;
 	}
+
+	if(event_timer_) wl_event_source_remove(event_timer_);
+	event_timer_ = nullptr;
+
 	if(display_) wl_display_destroy_clients(display_);
 	outputs_.clear();
+
 	new_output_.disconnect();
 	new_inhibitor_.disconnect();
 	output_power_.disconnect();
+
 	lock_.reset();
 	shell_.reset();
 	seat_.reset();
+
 	if(scene_) wlr_scene_node_destroy(&scene_->tree.node);
 	if(output_layout_) wlr_output_layout_destroy(output_layout_);
 	if(backend_) wlr_backend_destroy(backend_);
@@ -472,11 +522,15 @@ void UwUCore::update_area() {
 
 void UwUCore::handle_frame(wl_listener* listener, void* data) {
 	Output* out = wl_container_of(listener, out, frame);
+	auto& shell = out->owner_->shell_;
+	const bool busy = shell && shell->tick_animations();
 	wlr_scene_output_commit(out->scene_output, nullptr);
 
 	timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	wlr_scene_output_send_frame_done(out->scene_output, &now);
+
+	if(busy) wlr_output_schedule_frame(out->output);
 }
 
 void UwUCore::handle_destroy(wl_listener* listener, void*) {
@@ -557,7 +611,10 @@ bool UwUCore::handle_keybind(uint32_t mods, xkb_keysym_t sym) {
 void UwUCore::focus_step(int dir) {
 	if(auto* f = seat_->focused(); f && f->fullscreen())
 		shell_->set_fullscreen(f, false);
-	if(auto* n = shell_->neighbor(seat_->focused(), dir)) seat_->focus(n);
+	if(auto* n = shell_->neighbor(seat_->focused(), dir)) {
+		shell_->reveal(n);
+		seat_->focus(n);
+	}
 }
 
 void UwUCore::register_actions() {
@@ -577,6 +634,13 @@ void UwUCore::register_actions() {
 		if(!c.target) return;
 		const bool on = a.arg.empty() ? !c.target->fullscreen() : a.arg == "on";
 		shell_->set_fullscreen(c.target, on);
+	});
+	actions_.add("maximize", [this](const Action& a, const Ctx& c) {
+		if(!c.target) return;
+		const bool on = a.arg.empty()
+							? c.target->fullscreen() || !c.target->maximized()
+							: a.arg == "on";
+		shell_->set_maximized(c.target, on);
 	});
 	actions_.add("toggle_float", [this](const Action& a, const Ctx& c) {
 		if(!c.target) return;
