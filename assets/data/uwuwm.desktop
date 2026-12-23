@@ -1,6 +1,7 @@
 [Desktop Entry]
 Name=UwUwm
 Comment=Suckless in spirit minimal tiling wm
+Icon=uwuwm
 Exec=/usr/bin/uwuwm
 Type=Application
 DesktopNames=UwUwm

@@ -28,7 +28,7 @@ public:
 		double sx = 0, sy = 0;
 	};
 	struct Hooks {
-		ClientFn map, unmap, destroy, activate, opened;
+		ClientFn map, unmap, destroy, activate, opened, retitled;
 		std::function<Client*()> focused;
 		std::function<std::pair<double, double>()> cursor_pos;
 		std::function<void(Client*, uint32_t)> request_move;
@@ -135,11 +135,13 @@ private:
 
 	wlr_xdg_shell* xdg_shell_ = nullptr;
 	wlr_ext_workspace_manager_v1* workspace_manager_ = nullptr;
+	wlr_server_decoration_manager* kde_deco_ = nullptr;
 	wlr_layer_shell_v1* layer_shell_ = nullptr;
 	wlr_scene_tree* layer_ = nullptr;
 	wlr_scene_tree* windows_layer_ = nullptr;
 	wlr_scene_tree* fullscreen_layer_ = nullptr;
 	wlr_scene_tree* floating_layer_ = nullptr;
+	wlr_scene_tree* sticky_layer_ = nullptr;
 	wlr_scene_tree* unmanaged_layer_ = nullptr;
 	wlr_scene_tree* shell_layers_[4] = {nullptr, nullptr, nullptr, nullptr};
 

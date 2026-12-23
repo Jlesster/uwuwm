@@ -25,6 +25,8 @@ std::unique_ptr<Client> XClient::create(Shell* owner,
 								   handle_request_fullscreen);
 	c->request_activate_.connect(&xs->events.request_activate,
 								 handle_request_activate);
+	c->set_title_.connect(&xs->events.set_title, handle_retitle_title);
+	c->set_class_.connect(&xs->events.set_class, handle_retitle_class);
 
 	return c;
 }
@@ -125,6 +127,16 @@ void XClient::handle_request_activate(wl_listener* listener, void*) {
 	XClient* self = wl_container_of(listener, self, request_activate_);
 	if(self->mapped_ && self->owner_->hooks.activate)
 		self->owner_->hooks.activate(self);
+}
+
+void XClient::handle_retitle_title(wl_listener* listener, void*) {
+	XClient* self = wl_container_of(listener, self, set_title_);
+	if(self->owner_->hooks.retitled) self->owner_->hooks.retitled(self);
+}
+
+void XClient::handle_retitle_class(wl_listener* listener, void*) {
+	XClient* self = wl_container_of(listener, self, set_class_);
+	if(self->owner_->hooks.retitled) self->owner_->hooks.retitled(self);
 }
 
 }  // namespace uwuwm::shell

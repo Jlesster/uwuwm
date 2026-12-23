@@ -20,6 +20,7 @@ uwu = {}
 ---@field border_focused uwu.Color
 ---@field border_unfocused uwu.Color
 ---@field rounding integer|uwu.Corners
+---@field client_decorations boolean let apps draw their own titlebars
 uwu.window = {}
 
 ---@class (exact) uwu.Layout

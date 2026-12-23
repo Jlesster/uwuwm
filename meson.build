@@ -20,6 +20,7 @@ sources = [
   'src/shell/shell.cpp',
   'src/lua/runtime.cpp',
   'src/backend/server.cpp',
+  'src/backend/capture.cpp',
   'src/backend/session_lock.cpp',
 ]
 includes = [include_directories('include/')]
@@ -198,5 +199,21 @@ executable(
   install: true,
 )
 
-install_data('assets/uwuwm.desktop', install_dir: '/usr/share/wayland-sessions')
+install_data(
+  'assets/data/uwuwm.desktop',
+  install_dir: get_option('datadir') / 'wayland-sessions',
+)
+
+install_data(
+  'assets/data/uwuwm-portals.conf',
+  install_dir: get_option('datadir') / 'xdg-desktop-portal',
+)
+
+install_data(
+  'assets/uwuwm.svg',
+  install_dir: get_option('datadir') / 'icons/hicolor/scalable/apps',
+  rename: 'uwuwm.svg',
+)
+
+install_data('assets/config.lua', install_dir: '/etc/xdg/uwuwm')
 install_subdir('assets/meta', install_dir: '/etc/xdg/uwuwm/')

@@ -107,6 +107,10 @@ struct Config {
 	// appearance
 	anim::Curve anim_curve = anim::Curve::OutExpo;
 	bool anim_enabled = true;
+	bool connected = false;
+	bool smart_gaps = false;
+	bool client_decorations = false;
+
 	int anim_duration = 250;
 	int gap = 8;
 	int outer_gap = 8;
@@ -115,8 +119,6 @@ struct Config {
 	float border_unfocused[4] = {0.22f, 0.22f, 0.30f, 1.0f};
 
 	std::array<int, 4> rounding = {10, 10, 10, 10};
-	bool smart_gaps = false;
-	bool connected = false;
 
 	// input
 	int repeat_rate = 25;

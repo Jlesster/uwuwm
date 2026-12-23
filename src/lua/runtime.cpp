@@ -183,6 +183,7 @@ const Option kOptions[] = {
 	OPT("window", "border_width", border_width, 0, 100),
 	OPT("window", "border_focused", border_focused),
 	OPT("window", "border_unfocused", border_unfocused),
+	OPT("window", "client_decorations", client_decorations),
 
 	{"layout", "default",  set_layout,	 get<&Config::default_layout>},
 	OPT("layout", "gap", gap, 0, 500),

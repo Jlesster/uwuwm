@@ -62,6 +62,8 @@ private:
 	static void handle_request_configure(wl_listener* listener, void* data);
 	static void handle_request_fullscreen(wl_listener* listener, void* data);
 	static void handle_request_activate(wl_listener* listener, void* data);
+	static void handle_retitle_title(wl_listener* listener, void* data);
+	static void handle_retitle_class(wl_listener* listener, void* data);
 
 	wlr_xwayland_surface* xs_ = nullptr;
 	wlr_scene_tree* unmanaged_ = nullptr;
@@ -75,6 +77,8 @@ private:
 	Listener request_configure_;
 	Listener request_fullscreen_;
 	Listener request_activate_;
+	Listener set_title_;
+	Listener set_class_;
 };
 
 }  // namespace uwuwm::shell

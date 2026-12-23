@@ -185,6 +185,8 @@ std::unique_ptr<Client> XdgClient::create(Shell* owner,
 							   handle_request_resize);
 	c->request_minimize_.connect(&toplevel->events.request_minimize,
 								 handle_request_minimize);
+	c->set_title_.connect(&toplevel->events.set_title, handle_retitle_title);
+	c->set_app_id_.connect(&toplevel->events.set_app_id, handle_retitle_app);
 
 	return c;
 }
@@ -199,9 +201,12 @@ void XdgClient::set_decoration(wlr_xdg_toplevel_decoration_v1* deco) {
 }
 
 void XdgClient::apply_decoration_mode() {
-	if(decoration_ && toplevel_->base->initialized)
-		wlr_xdg_toplevel_decoration_v1_set_mode(
-			decoration_, WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+	if(!decoration_ || !toplevel_->base->initialized) return;
+	wlr_xdg_toplevel_decoration_v1_set_mode(
+		decoration_,
+		owner_->config().client_decorations
+			? WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
+			: WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
 }
 
 void XdgClient::handle_decoration_mode(wl_listener* listener, void*) {
@@ -276,6 +281,16 @@ void XdgClient::handle_request_minimize(wl_listener* listener, void*) {
 	XdgClient* self = wl_container_of(listener, self, request_minimize_);
 	if(self->toplevel_->base->initialized)
 		wlr_xdg_surface_schedule_configure(self->toplevel_->base);
+}
+
+void XdgClient::handle_retitle_title(wl_listener* listener, void*) {
+	XdgClient* self = wl_container_of(listener, self, set_title_);
+	if(self->owner_->hooks.retitled) self->owner_->hooks.retitled(self);
+}
+
+void XdgClient::handle_retitle_app(wl_listener* listener, void*) {
+	XdgClient* self = wl_container_of(listener, self, set_app_id_);
+	if(self->owner_->hooks.retitled) self->owner_->hooks.retitled(self);
 }
 
 }  // namespace uwuwm::shell

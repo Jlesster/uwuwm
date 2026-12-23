@@ -45,6 +45,7 @@ std::unique_ptr<Shell> Shell::create(wl_display* display,
 	s->floating_layer_ = wlr_scene_tree_create(layer);
 	sl[ZWLR_LAYER_SHELL_V1_LAYER_TOP] = wlr_scene_tree_create(layer);
 	s->fullscreen_layer_ = wlr_scene_tree_create(layer);
+	s->sticky_layer_ = wlr_scene_tree_create(layer);
 	s->unmanaged_layer_ = wlr_scene_tree_create(layer);
 	sl[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY] = wlr_scene_tree_create(layer);
 	s->xdg_shell_ = wlr_xdg_shell_create(display, 6);
@@ -54,6 +55,13 @@ std::unique_ptr<Shell> Shell::create(wl_display* display,
 
 	auto* deco_mgr = wlr_xdg_decoration_manager_v1_create(display);
 	if(!deco_mgr) return nullptr;
+
+	s->kde_deco_ = wlr_server_decoration_manager_create(display);
+	if(!s->kde_deco_) return nullptr;
+	wlr_server_decoration_manager_set_default_mode(
+		s->kde_deco_,
+		cfg.client_decorations ? WLR_SERVER_DECORATION_MANAGER_MODE_CLIENT
+							   : WLR_SERVER_DECORATION_MANAGER_MODE_SERVER);
 
 	auto* activation = wlr_xdg_activation_v1_create(display);
 	if(!activation) return nullptr;
@@ -497,6 +505,21 @@ void Shell::arrange(Monitor& m) {
 
 	for(Client* c : ws.all())
 		if(c->fullscreen()) c->set_fullscreen_geometry(m.full);
+
+	Client* cover = nullptr;
+	for(Client* c : ws.all()) {
+		if(c->fullscreen()) {
+			cover = c;
+			break;
+		}
+		if(c->maximized()) cover = c;
+	}
+
+	for(Client* c : ws.all()) {
+		const bool keep =
+			!cover || c == cover || (c->sticky() && c->floating());
+		wlr_scene_node_set_enabled(&c->tree()->node, keep);
+	}
 }
 
 void Shell::set_floating(Client* c, bool on, bool resize) {
@@ -575,6 +598,7 @@ void Shell::set_maximized(Client* c, bool on) {
 
 wlr_scene_tree* Shell::layer_for(const Client* c) const {
 	if(c->fullscreen()) return fullscreen_layer_;
+	if(c->sticky()) return sticky_layer_;
 	if(c->floating()) return floating_layer_;
 	return windows_layer_;
 }
@@ -698,7 +722,8 @@ void Shell::show_workspace(Monitor& m, size_t idx) {
 	wlr_ext_workspace_handle_v1_set_active(m.ws().handle, true);
 	arrange(m);
 	for(Client* c : m.ws().all())
-		if(!(c->sticky() && c->floating())) c->slide_in(dx, 0);
+		if(!(c->sticky() && !(c->sticky() && c->floating())))
+			c->slide_in(dx, 0);
 
 	wlr_output_schedule_frame(m.output);
 	if(hooks.workspace_changed) hooks.workspace_changed(m, previous);
@@ -810,7 +835,17 @@ void Shell::apply_config(const config::Config& cfg) {
 	for(auto& m : monitors_)
 		for(auto& ws : m->workspaces)
 			ws.layout->set_gaps(cfg.gap, cfg.outer_gap);
-	for(auto& c : clients_) c->apply_config(cfg);
+
+	wlr_server_decoration_manager_set_default_mode(
+		kde_deco_,
+		cfg.client_decorations ? WLR_SERVER_DECORATION_MANAGER_MODE_CLIENT
+							   : WLR_SERVER_DECORATION_MANAGER_MODE_SERVER);
+
+	for(auto& c : clients_) {
+		c->apply_config(cfg);
+		c->refresh_decoration();
+	}
+
 	arrange();
 }
 

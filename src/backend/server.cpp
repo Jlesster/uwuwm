@@ -199,6 +199,15 @@ bool UwUCore::init() {
 	wlr_xdg_output_manager_v1_create(display_, output_layout_);
 	wlr_screencopy_manager_v1_create(display_);
 
+	auto* reg = wlr_xdg_foreign_registry_create(display_);
+	wlr_xdg_foreign_v1_create(display_, reg);
+	wlr_xdg_foreign_v2_create(display_, reg);
+
+	wlr_ext_image_copy_capture_manager_v1_create(display_, 1);
+	wlr_ext_output_image_capture_source_manager_v1_create(display_, 1);
+
+	init_capture();
+
 	scene_layout_ = wlr_scene_attach_output_layout(scene_, output_layout_);
 
 	new_output_.connect(&backend_->events.new_output, handle_new_output);
@@ -244,6 +253,7 @@ bool UwUCore::init() {
 
 	shell_->hooks.map = [this](shell::Client* c) { seat_->focus(c); };
 	shell_->hooks.unmap = [this](shell::Client* c) {
+		remove_toplevel(c);
 		queue_window_event(lua::Event::Type::WindowClose, c);
 		seat_->cursor()->release(c);
 		if(seat_->focused() == c) seat_->refocus(c);
@@ -283,6 +293,7 @@ bool UwUCore::init() {
 		seat_->refocus();
 	};
 	shell_->hooks.opened = [this](shell::Client* c) {
+		add_toplevel(c);
 		queue_window_event(lua::Event::Type::WindowOpen, c);
 	};
 	shell_->hooks.workspace_changed = [this](shell::Monitor& m,
@@ -292,6 +303,7 @@ bool UwUCore::init() {
 					 .previous = previous,
 					 .monitor = m.output->name});
 	};
+	shell_->hooks.retitled = [this](shell::Client* c) { update_toplevel(c); };
 
 	// focus event for lua
 	seat_->set_focus_listener([this](shell::Client* c) {
@@ -389,12 +401,14 @@ void UwUCore::run() {
 	}
 	setenv("WAYLAND_DISPLAY", SOCKET_NAME, 1);
 	if(xwayland_) setenv("DISPLAY", xwayland_->display_name, 1);
-	setenv("XDG_CURRENT_DESKTOP", "uwuwm", 1);
+	setenv("XDG_CURRENT_DESKTOP", "UwUwm", 1);
 	setenv("XDG_SESSION_TYPE", "wayland", 1);
+	setenv("XDG_SESSION_DESKTOP", "UwUwm", 1);
 
 	if(session_)
 		spawn("dbus-update-activation-environment --systemd "
-			  "WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE");
+			  "WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE "
+			  "GTK_CSD");
 
 	for(const auto& cmd : config_.autostart) spawn(cmd);
 
@@ -425,6 +439,7 @@ void UwUCore::cleanup() {
 	new_output_.disconnect();
 	new_inhibitor_.disconnect();
 	output_power_.disconnect();
+	capture_request_.disconnect();
 
 	lock_.reset();
 	shell_.reset();
@@ -582,6 +597,8 @@ void UwUCore::handle_inhibitor_destroy(wl_listener* listener, void*) {
 }
 
 void UwUCore::apply_config() {
+	if(config_.client_decorations) unsetenv("GTK_CSD");
+	else setenv("GTK_CSD", "0", 1);
 	if(seat_) seat_->apply_config(config_);
 	if(shell_) shell_->apply_config(config_);
 }

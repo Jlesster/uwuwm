@@ -44,6 +44,7 @@ private:
 	static void handle_set_power_mode(wl_listener* listener, void* data);
 	static void handle_xwayland_ready(wl_listener* listener, void* data);
 	static void handle_new_xwayland_surface(wl_listener* listener, void* data);
+	static void handle_capture_request(wl_listener* listener, void* data);
 	static int flush_events(void* data);
 
 	wl_display* display_ = nullptr;
@@ -60,12 +61,14 @@ private:
 	wlr_output_layout* output_layout_ = nullptr;
 	wlr_idle_notifier_v1* idle_notifier_ = nullptr;
 	wlr_scene_output_layout* scene_layout_ = nullptr;
+	wlr_ext_foreign_toplevel_list_v1* toplevel_list_ = nullptr;
 
 	Listener new_output_;
 	Listener new_inhibitor_;
 	Listener output_power_;
 	Listener xwayland_ready_;
 	Listener new_xwayland_surface_;
+	Listener capture_request_;
 
 	config::Config config_;
 	Actions actions_;
@@ -80,6 +83,12 @@ private:
 
 	void queue_event(lua::Event ev);
 	void queue_window_event(lua::Event::Type type, shell::Client* c);
+
+	void init_capture();
+
+	void add_toplevel(shell::Client* c);
+	void update_toplevel(shell::Client* c);
+	void remove_toplevel(shell::Client* c);
 
 	std::vector<lua::Event> events_;
 	std::vector<std::unique_ptr<Output>> outputs_{};

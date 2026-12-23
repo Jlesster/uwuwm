@@ -26,6 +26,9 @@ public:
 	Client(const Client&) = delete;
 	Client& operator=(const Client&) = delete;
 
+	wlr_ext_foreign_toplevel_handle_v1* toplevel_handle = nullptr;
+	wlr_ext_image_capture_source_v1* capture_source = nullptr;
+
 	virtual wlr_surface* surface() const = 0;
 	virtual const char* title() const = 0;
 	virtual const char* app_id() const = 0;
@@ -36,6 +39,7 @@ public:
 	virtual wlr_box preferred_size() const = 0;
 	virtual void refresh_configure() = 0;
 	virtual void send_suspended(bool) {};
+	virtual void refresh_decoration() {}
 
 	wlr_scene_tree* tree() const { return tree_; }
 	bool mapped() const { return mapped_; }
@@ -317,6 +321,8 @@ public:
 			wlr_xdg_toplevel_set_suspended(toplevel_, on);
 	}
 
+	void refresh_decoration() override { apply_decoration_mode(); }
+
 	void set_decoration(wlr_xdg_toplevel_decoration_v1* deco);
 
 	static void handle_map(wl_listener* listener, void* data);
@@ -328,6 +334,8 @@ public:
 	static void handle_request_move(wl_listener* listener, void* data);
 	static void handle_request_resize(wl_listener* listener, void* data);
 	static void handle_request_minimize(wl_listener* listener, void* data);
+	static void handle_retitle_title(wl_listener* listener, void* data);
+	static void handle_retitle_app(wl_listener* listener, void* data);
 
 protected:
 	void configure(int x, int y, int w, int h) override {
@@ -380,6 +388,8 @@ private:
 	Listener request_minimize_;
 	Listener decoration_mode_;
 	Listener decoration_destroy_;
+	Listener set_title_;
+	Listener set_app_id_;
 };
 
 }  // namespace uwuwm::shell
