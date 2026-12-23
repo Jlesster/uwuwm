@@ -3,13 +3,16 @@
 #include "backend/output.hpp"
 #include "backend/session_lock.hpp"
 #include "config/config.hpp"
+#include "config/watcher.hpp"
 #include "core/actions.hpp"
 #include "input/seat.hpp"
+#include "lua/runtime.hpp"
 #include "shell/shell.hpp"
 #include "wayland/listener.hpp"
 #include "wayland/wayland_headers.hpp"
 
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace uwuwm {
@@ -45,16 +48,16 @@ private:
 	wl_display* display_ = nullptr;
 	wl_event_loop* event_loop_ = nullptr;
 
+	wlr_scene* scene_ = nullptr;
 	wlr_backend* backend_ = nullptr;
+	wlr_session* session_ = nullptr;
 	wlr_renderer* renderer_ = nullptr;
+	wlr_xwayland* xwayland_ = nullptr;
 	wlr_allocator* allocator_ = nullptr;
 	wlr_compositor* compositor_ = nullptr;
-	wlr_xwayland* xwayland_ = nullptr;
-	wlr_scene* scene_ = nullptr;
-	wlr_scene_output_layout* scene_layout_ = nullptr;
-	wlr_session* session_ = nullptr;
 	wlr_output_layout* output_layout_ = nullptr;
 	wlr_idle_notifier_v1* idle_notifier_ = nullptr;
+	wlr_scene_output_layout* scene_layout_ = nullptr;
 
 	Listener new_output_;
 	Listener new_inhibitor_;
@@ -70,10 +73,17 @@ private:
 	void register_actions();
 	void focus_step(int dir);
 
+	void set_lua_host();
+	void reload_config();
+
 	std::vector<std::unique_ptr<Output>> outputs_{};
-	std::unique_ptr<input::Seat> seat_;
+	std::unique_ptr<lua::Runtime> runtime_;
+	std::unique_ptr<config::Watcher> watcher_;
 	std::unique_ptr<shell::Shell> shell_;
+	std::unique_ptr<input::Seat> seat_;
 	std::unique_ptr<SessionLock> lock_;
+
+	std::string config_error_;
 
 	const char* SOCKET_NAME = "";
 

@@ -16,7 +16,9 @@ sources = [
   'src/shell/popup.cpp',
   'src/shell/layout.cpp',
   'src/config/config.cpp',
+  'src/config/watcher.cpp',
   'src/shell/shell.cpp',
+  'src/lua/runtime.cpp',
   'src/backend/server.cpp',
   'src/backend/session_lock.cpp',
 ]
@@ -125,6 +127,7 @@ endforeach
 
 wayland_scanner = find_program('wayland-scanner')
 wl_protocols = dependency('wayland-protocols')
+lua = dependency(['lua5.4', 'lua-5.4', 'lua54', 'lua'], version: '>=5.4')
 
 layer_shell_h = custom_target(
   'wlr-layer-shell-header',
@@ -169,6 +172,7 @@ executable(
   ],
   dependencies: [
     wlroots,
+    lua,
     wayland_server,
     xkbcommon,
     libinput,
@@ -181,3 +185,4 @@ executable(
 )
 
 install_data('assets/uwuwm.desktop', install_dir: '/usr/share/wayland-sessions')
+install_subdir('assets/meta', install_dir: '/etc/xdg/uwuwm/')

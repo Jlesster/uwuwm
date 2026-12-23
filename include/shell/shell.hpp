@@ -70,6 +70,8 @@ public:
 
 	Client* neighbor(Client* from, int dir) const;
 	Client* client_under(double x, double y) const;
+	Client* find_client(uint64_t id) const;
+	std::vector<Client*> clients() const;
 
 	void toggle_layout();
 	void set_fullscreen(Client* c, bool on);

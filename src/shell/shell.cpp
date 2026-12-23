@@ -253,6 +253,19 @@ Client* Shell::client_under(double x, double y) const {
 	return nullptr;
 }
 
+std::vector<Client*> Shell::clients() const {
+	std::vector<Client*> v;
+	for(const auto& c : clients_)
+		if(c->mapped() && c->monitor()) v.push_back(c.get());
+	return v;
+}
+
+Client* Shell::find_client(uint64_t id) const {
+	for(Client* c : clients())
+		if(c->id() == id) return c;
+	return nullptr;
+}
+
 void Shell::arrange() {
 	for(auto& m : monitors_) arrange(*m);
 }

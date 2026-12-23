@@ -123,8 +123,15 @@ private:
 
 	const config::Config* cfg_ = nullptr;
 
+	struct Pointer {
+		Seat* seat = nullptr;
+		wlr_input_device* dev = nullptr;
+		Listener destroy;
+	};
+
 	std::unique_ptr<Keyboard> kb_;
 	std::unique_ptr<Cursor> cursor_;
+	std::vector<std::unique_ptr<Pointer>> pointers_;
 
 	void keyboard_enter(wlr_surface* surface);
 	void update_constraint();
@@ -135,6 +142,7 @@ private:
 	static void handle_drag_destroy(wl_listener* listener, void* data);
 	static void handle_new_constraint(wl_listener* listener, void* data);
 	static void handle_pointer_focus(wl_listener* listener, void* data);
+	static void handle_pointer_destroy(wl_listener* listener, void* data);
 	static void handle_keyboard_focus(wl_listener* listener, void* data);
 	static void handle_constraint_destroy(wl_listener* listener, void* data);
 

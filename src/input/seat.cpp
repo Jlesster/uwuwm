@@ -72,15 +72,6 @@ Seat::~Seat() {
 	kb_.reset();
 }
 
-void Seat::apply_config(const config::Config& cfg) {
-	cfg_ = &cfg;
-	if(kb_) {
-		kb_->set_repeat(cfg.repeat_rate, cfg.repeat_delay);
-		kb_->set_keymap(cfg);
-	}
-	if(cursor_) cursor_->soft_cursor_focus = cfg.soft_cursor_focus;
-}
-
 static void configure_pointer(wlr_input_device* dev,
 							  const config::Config& cfg) {
 	if(!wlr_input_device_is_libinput(dev)) return;
@@ -91,9 +82,12 @@ static void configure_pointer(wlr_input_device* dev,
 
 	const bool touchpad = libinput_device_config_tap_get_finger_count(d) > 0;
 	if(!touchpad) {
-		if(cfg.flat_accel)
+		if(libinput_device_config_accel_is_available(d))
 			libinput_device_config_accel_set_profile(
-				d, LIBINPUT_CONFIG_ACCEL_PROFILE_FLAT);
+				d,
+				cfg.flat_accel
+					? LIBINPUT_CONFIG_ACCEL_PROFILE_FLAT
+					: libinput_device_config_accel_get_default_profile(d));
 		return;
 	}
 
@@ -109,6 +103,16 @@ static void configure_pointer(wlr_input_device* dev,
 			d,
 			cfg.disable_while_typing ? LIBINPUT_CONFIG_DWT_ENABLED
 									 : LIBINPUT_CONFIG_DWT_DISABLED);
+}
+
+void Seat::apply_config(const config::Config& cfg) {
+	cfg_ = &cfg;
+	if(kb_) {
+		kb_->set_repeat(cfg.repeat_rate, cfg.repeat_delay);
+		kb_->set_keymap(cfg);
+	}
+	if(cursor_) cursor_->soft_cursor_focus = cfg.soft_cursor_focus;
+	for(auto& p : pointers_) configure_pointer(p->dev, cfg);
 }
 
 void Seat::lock(wlr_surface* surface) {
@@ -142,6 +146,14 @@ void Seat::handle_new_input(wl_listener* listener, void* data) {
 			if(self->cfg_) configure_pointer(dev, *self->cfg_);
 			self->cursor_->attach(dev);
 			self->caps_ |= WL_SEAT_CAPABILITY_POINTER;
+			{
+				auto p = std::make_unique<Pointer>();
+				p->seat = self;
+				p->dev = dev;
+				p->destroy.connect(&dev->events.destroy,
+								   handle_pointer_destroy);
+				self->pointers_.push_back(std::move(p));
+			}
 			break;
 		default: break;
 	}
@@ -339,6 +351,12 @@ void Seat::handle_new_constraint(wl_listener* listener, void*) {
 void Seat::handle_pointer_focus(wl_listener* listener, void*) {
 	Seat* self = wl_container_of(listener, self, pointer_focus_);
 	self->update_constraint();
+}
+
+void Seat::handle_pointer_destroy(wl_listener* listener, void*) {
+	Pointer* p = wl_container_of(listener, p, destroy);
+	std::erase_if(p->seat->pointers_,
+				  [p](const auto& q) { return q.get() == p; });
 }
 
 void Seat::handle_keyboard_focus(wl_listener* listener, void*) {

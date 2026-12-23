@@ -1,4 +1,4 @@
-.PHONY: all clean compile setup test
+.PHONY: all clean compile setup test install
 
 all: compile
 
@@ -13,3 +13,6 @@ setup: clean
 
 test: compile
 	WLR_NO_HARDWARE_CURSORS=1 WLR_BACKENDS=wayland ./builddir/uwuwm
+
+install:
+	sudo meson install -C builddir

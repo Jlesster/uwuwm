@@ -2,14 +2,16 @@
 
 #include "backend/output.hpp"
 #include "config/config.hpp"
+#include "config/watcher.hpp"
+#include "core/spawn.hpp"
 #include "input/cursor.hpp"
 #include "input/seat.hpp"
+#include "lua/runtime.hpp"
 #include "wayland/wayland_headers.hpp"
 #include "wlr-output-power-management-unstable-v1-protocol.h"
 #include "wlr/backend/session.h"
 #include "wlr/types/wlr_gamma_control_v1.h"
 #include "wlr/types/wlr_output_power_management_v1.h"
-#include "wlr/types/wlr_xdg_decoration_v1.h"
 #include "wlr/xcursor.h"
 
 #include <wayland-server-core.h>
@@ -20,6 +22,7 @@
 #include <unistd.h>
 #include <xkbcommon/xkbcommon.h>
 #include <csignal>
+#include <cstddef>
 #include <ctime>
 #include <iostream>
 #include <memory>
@@ -50,6 +53,8 @@ static wlr_output_mode* find_mode(wlr_output* out,
 	return best;
 }
 
+};	// namespace
+
 void spawn(const std::string& cmd) {
 	if(cmd.empty()) return;
 	if(fork() == 0) {
@@ -61,14 +66,43 @@ void spawn(const std::string& cmd) {
 	}
 }
 
-};	// namespace
+void notify(const std::string& title,
+			const std::string& body,
+			bool critical,
+			unsigned delay) {
+	std::string safe;
+	for(char c : body) {
+		if(c == '&') safe += "&amp;";
+		else if(c == '<') safe += "&lt;";
+		else if(c == '>') safe += "&gt;";
+		else safe += c;
+	}
+	if(fork() == 0) {
+		setsid();
+		signal(SIGCHLD, SIG_DFL);
+		signal(SIGPIPE, SIG_DFL);
+		if(delay) sleep(delay);
+		execlp("notify-send",
+			   "notify-send",
+			   "-a",
+			   "uwuwm",
+			   "-u",
+			   critical ? "critical" : "normal",
+			   "--",
+			   title.c_str(),
+			   safe.c_str(),
+			   nullptr);
+		_exit(1);
+	}
+}
 
 UwUCore::~UwUCore() { cleanup(); }
 
 bool UwUCore::init() {
 	signal(SIGCHLD, SIG_IGN);
 	signal(SIGPIPE, SIG_IGN);
-	config_ = config::Config::defaults();
+	runtime_ = lua::Runtime::load(lua::config_path(), config_error_);
+	config_ = runtime_ ? runtime_->config : config::Config::defaults();
 
 	display_ = wl_display_create();
 	if(!display_) {
@@ -179,7 +213,7 @@ bool UwUCore::init() {
 		[this](uint32_t mods, uint32_t button, shell::Client* c) {
 			mods &= config::kModMask;
 			const config::Action* a = config_.binds.find_mouse(mods, button);
-			return a && actions_.run(*a, Ctx{c});
+			return a && actions_.run(*a, Ctx{c, true});
 		});
 	seat_->set_keybind_handler([this](uint32_t mods, xkb_keysym_t sym) {
 		return handle_keybind(mods, sym);
@@ -260,9 +294,47 @@ bool UwUCore::init() {
 	}
 
 	register_actions();
+
+	set_lua_host();
 	apply_config();
 
+	watcher_ = config::Watcher::create(
+		event_loop_, lua::config_path(), [this] { reload_config(); });
+
 	return true;
+}
+
+void UwUCore::set_lua_host() {
+	if(!runtime_) return;
+	runtime_->set_host({
+		.run = [this](const config::Action& a,
+					  shell::Client* c) { actions_.run(a, Ctx{c}); },
+		.focused = [this] { return seat_->focused(); },
+		.find = [this](uint64_t id) { return shell_->find_client(id); },
+		.clients = [this] { return shell_->clients(); },
+		.workspace = [this]() -> size_t {
+			auto* m = shell_->active_monitor();
+			return m ? m->current : 0;
+		},
+	});
+}
+
+void UwUCore::reload_config() {
+	std::string error;
+	auto next = lua::Runtime::load(lua::config_path(), error);
+	if(!next) {
+		if(!error.empty())
+			notify("uwuwm: config error, keeping the old one", error, true);
+		return;
+	}
+
+	next->config.workspaces = config_.workspaces;
+
+	runtime_ = std::move(next);
+	set_lua_host();
+	config_ = runtime_->config;
+	apply_config();
+	notify("uwuwm", "config reloaded");
 }
 
 void UwUCore::run() {
@@ -281,10 +353,14 @@ void UwUCore::run() {
 
 	for(const auto& cmd : config_.autostart) spawn(cmd);
 
+	if(!config_error_.empty())
+		notify("uwuwm: config error, using defaults", config_error_, true, 3);
+
 	wl_display_run(display_);
 }
 
 void UwUCore::cleanup() {
+	watcher_.reset();
 	if(xwayland_) {
 		xwayland_ready_.disconnect();
 		new_xwayland_surface_.disconnect();
@@ -454,6 +530,8 @@ void UwUCore::apply_config() {
 bool UwUCore::handle_keybind(uint32_t mods, xkb_keysym_t sym) {
 	mods &= config::kModMask;
 
+	std::cerr << "[KEY] mods=" << mods << " sym=" << sym << std::endl;
+
 	if(mods == (config::kCtrl | config::kAlt) && sym >= XKB_KEY_F1 &&
 	   sym <= XKB_KEY_F12) {
 		if(session_) wlr_session_change_vt(session_, sym - XKB_KEY_F1 + 1);
@@ -462,7 +540,8 @@ bool UwUCore::handle_keybind(uint32_t mods, xkb_keysym_t sym) {
 
 	if(lock_->locked()) return false;
 
-	if(mods == config::kAlt && sym == XKB_KEY_Escape) {
+	if(mods == (config::kAlt | config::kShift | config::kSuper) &&
+	   sym == XKB_KEY_Escape) {
 		wl_display_terminate(display_);
 		return true;
 	}
@@ -490,11 +569,20 @@ void UwUCore::register_actions() {
 	actions_.add("toggle_layout", [this](const Action&, const Ctx&) {
 		shell_->toggle_layout();
 	});
-	actions_.add("fullscreen", [this](const Action&, const Ctx& c) {
-		if(c.target) shell_->set_fullscreen(c.target, !c.target->fullscreen());
+	actions_.add("fullscreen", [this](const Action& a, const Ctx& c) {
+		if(!c.target) return;
+		const bool on = a.arg.empty() ? !c.target->fullscreen() : a.arg == "on";
+		shell_->set_fullscreen(c.target, on);
 	});
-	actions_.add("toggle_float", [this](const Action&, const Ctx& c) {
-		if(c.target) shell_->set_floating(c.target, !c.target->floating());
+	actions_.add("toggle_float", [this](const Action& a, const Ctx& c) {
+		if(!c.target) return;
+		const bool on = a.arg.empty() ? !c.target->floating() : a.arg == "on";
+		shell_->set_floating(c.target, on);
+	});
+	actions_.add("focus", [this](const Action&, const Ctx& c) {
+		if(!c.target) return;
+		shell_->reveal(c.target);
+		seat_->focus(c.target);
 	});
 	actions_.add("focus_next",
 				 [this](const Action&, const Ctx&) { focus_step(1); });
@@ -506,15 +594,22 @@ void UwUCore::register_actions() {
 		seat_->refocus();
 	});
 	actions_.add("move_to_workspace", [this](const Action& a, const Ctx& c) {
-		if(a.n < 0) return;
+		if(a.n < 0 || !c.target) return;
+		const bool was_focused = c.target == seat_->focused();
 		shell_->move_to_workspace(c.target, static_cast<size_t>(a.n));
-		seat_->refocus(c.target);
+		if(was_focused) seat_->refocus(c.target);
 	});
 	actions_.add("move_window", [this](const Action&, const Ctx& c) {
 		if(c.target) seat_->cursor()->begin_move(c.target);
 	});
 	actions_.add("resize_window", [this](const Action&, const Ctx& c) {
 		if(c.target) seat_->cursor()->begin_resize(c.target);
+	});
+	actions_.add("lua", [this](const Action& a, const Ctx& c) {
+		if(!runtime_) return;
+		std::optional<shell::Client*> under;
+		if(c.from_pointer) under = c.target;
+		runtime_->call(a.n, under);
 	});
 }
 

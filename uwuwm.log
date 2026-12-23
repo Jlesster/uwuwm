@@ -1,0 +1,24 @@
+[1;32mDEBUG [0m]: Welcome to hyprpaper!
+built from commit  ()
+[32m  INFO[0m: Launching config: "/home/kenshii/.config/quickshell/shell.qml"
+[32m  INFO[0m: Shell ID: "c0f5b19598dfb1e9d490dcfbf92ef4eb" Path ID "c0f5b19598dfb1e9d490dcfbf92ef4eb"
+[32m  INFO[0m: Saving logs to "/run/user/1000/quickshell/by-id/b6f2ja7hqt/log.qslog"
+Driver version: (620.85.02)
+
+Display 0:
+• (0, DP  ) • Set vibrance (    0) • None
+• (1, DP  ) • Set vibrance (    0) • None
+• (2, HDMI) • Set vibrance (    0) • None
+• (3, DP  ) • Set vibrance (  456) • Success
+[32m  INFO[0m: QML tooling support enabled
+[1;33mWARN [0m]: not running under hyprland, IPC will be disabled.
+[1;32mDEBUG [0m]: Found 1 output(s)
+[1;31mERR [0m]: Can't get splash: HYPRLAND_INSTANCE_SIGNATURE empty: are we under hyprland?
+[33m  WARN[97m scene[0m: QML MouseArea at @bar/NotificationTitle.qml[108:5]: Cannot anchor to an item that isn't a parent or sibling.
+[33m  WARN[0m: QQmlExpression: Expression qs:@/qs/overlays/GeneralInfoPanel.qml:122:5 depends on non-bindable properties:
+[33m  WARN[0m:     QQuickBehavior::animation
+[33m  WARN[97m scene[0m: @overlays/GeneralInfoPanel.qml[122:-1]: TypeError: Cannot read property 'running' of null
+[32m  INFO[0m: Configuration Loaded
+[33m  WARN[97m scene[0m: @state/CenterState.qml[29:-1]: ReferenceError: root is not defined
+Function not found.
+Function not found.

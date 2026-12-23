@@ -12,6 +12,7 @@ namespace uwuwm {
 
 struct Ctx {
 	shell::Client* target = nullptr;
+	bool from_pointer = false;
 };
 
 class Actions {
@@ -37,4 +38,3 @@ private:
 };
 
 }  // namespace uwuwm
-

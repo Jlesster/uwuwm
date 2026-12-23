@@ -35,6 +35,7 @@ public:
 
 	wlr_scene_tree* tree() const { return tree_; }
 	bool mapped() const { return mapped_; }
+	uint64_t id() const { return id_; }
 	void raise() { wlr_scene_node_raise_to_top(&tree_->node); }
 
 	void activate(bool on) {
@@ -129,6 +130,9 @@ protected:
 	wlr_scene_tree* tree_ = nullptr;
 	wlr_scene_tree* content_ = nullptr;
 	wlr_scene_rect* border_[4] = {};
+
+	static inline uint64_t next_id_ = 1;
+	const uint64_t id_ = next_id_++;
 
 	bool mapped_ = false;
 	bool fullscreen_ = false;

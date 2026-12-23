@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <regex>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -83,6 +84,17 @@ struct OutputRule {
 };
 
 struct Config {
+	struct ClientRule {
+		struct Pair {
+			int x = 0;
+			int y = 0;
+		};
+		std::optional<std::regex> app_id, title;
+		std::optional<bool> floating, sticky, focusable;
+		std::optional<Pair> size, position;
+		std::optional<float> aspect;
+	};
+
 	// appearance
 	int gap = 8;
 	int outer_gap = 8;
@@ -108,9 +120,6 @@ struct Config {
 	// workspaces
 	size_t workspaces = 9;
 	std::string default_layout = "dwindle";
-
-	// apps
-	std::string terminal = "kitty";
 
 	std::vector<std::string> autostart;
 	std::vector<OutputRule> outputs;
