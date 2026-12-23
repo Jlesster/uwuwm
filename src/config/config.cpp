@@ -15,7 +15,7 @@ Config Config::defaults() {
 
 	b.bind(meta, XKB_KEY_Return, {"spawn", terminal});
 	b.bind(meta, XKB_KEY_q, {"close"});
-	b.bind(meta, XKB_KEY_space, {"toggle_layout"});
+	b.bind(meta | kShift, XKB_KEY_Page_Up, {"toggle_layout"});
 	b.bind(meta | kShift, XKB_KEY_space, {"toggle_float"});
 	b.bind(meta, XKB_KEY_f, {"fullscreen"});
 	b.bind(meta, XKB_KEY_j, {"focus_next"});

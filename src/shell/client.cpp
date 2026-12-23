@@ -24,28 +24,65 @@ bool Client::init_tree(wlr_scene_tree* parent) {
 }
 
 void Client::init_borders() {
-	for(auto*& r : border_)
-		r = wlr_scene_rect_create(tree_, 0, 0, border_unfocused_);
+	border_ = wlr_scene_rect_create(tree_, 0, 0, border_unfocused_);
+	if(border_) wlr_scene_node_lower_to_bottom(&border_->node);
 }
 
 void Client::update_clip() {
 	if(!content_ || inner_w_ <= 0 || inner_h_ <= 0) return;
 	const wlr_box clip = clip_box();
 	wlr_scene_subsurface_tree_set_clip(&content_->node, &clip);
+	paint();
 }
 
-void Client::layout_border(int w, int h) {
-	const int b = border_width_;
-	const Rect rects[4] = {
-		{-b, -b, w + 2 * b, b},
-		{-b, h,	 w + 2 * b, b},
-		{-b, 0,	 b,			h},
-		{w,	 0,	 b,			h},
-	};
-	for(int i = 0; i < 4; ++i) {
-		if(!border_[i]) continue;
-		wlr_scene_rect_set_size(border_[i], rects[i].w, rects[i].h);
-		wlr_scene_node_set_position(&border_[i]->node, rects[i].x, rects[i].y);
+namespace {
+
+struct Round {
+	wlr_surface* root;
+	int w, h;
+	fx_corner_radii r;
+};
+
+void round_buffer(wlr_scene_buffer* buf, int x, int y, void* data) {
+	const auto& o = *static_cast<Round*>(data);
+	auto* s = wlr_scene_surface_try_from_buffer(buf);
+	if(!s || wlr_surface_get_root_surface(s->surface) != o.root)
+		return;	 // popups
+	const bool l = x <= 0, t = y <= 0;
+	const bool r = x + buf->dst_width >= o.w, b = y + buf->dst_height >= o.h;
+	wlr_scene_buffer_set_corner_radii(
+		buf,
+		corner_radii_new(t && l ? o.r.top_left : 0,
+						 t && r ? o.r.top_right : 0,
+						 b && r ? o.r.bottom_right : 0,
+						 b && l ? o.r.bottom_left : 0));
+}
+
+}  // namespace
+
+void Client::paint() {
+	const int w = inner_w_, h = inner_h_, b = border_width();
+	if(w <= 0 || h <= 0) return;
+	const fx_corner_radii r = fullscreen_ ? corner_radii_none() : radii_;
+
+	if(border_) {
+		auto outer = [b](int v) { return v ? v + b : 0; };
+		wlr_scene_rect_set_size(border_, w + 2 * b, h + 2 * b);
+		wlr_scene_node_set_position(&border_->node, -b, -b);
+		wlr_scene_rect_set_corner_radii(border_,
+										corner_radii_new(outer(r.top_left),
+														 outer(r.top_right),
+														 outer(r.bottom_right),
+														 outer(r.bottom_left)));
+		wlr_scene_rect_set_clipped_region(border_,
+										  {
+											  {b, b, w, h},
+												 r
+		  });
+	}
+	if(content_) {
+		Round o{surface(), w, h, r};
+		wlr_scene_node_for_each_buffer(&content_->node, round_buffer, &o);
 	}
 }
 

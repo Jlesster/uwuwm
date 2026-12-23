@@ -33,10 +33,11 @@ Rect XClient::constrain(Rect r) const {
 	const auto* s = xs_->size_hints;
 	if(!s) return r;
 	const int b2 = 2 * border_width_;
-	if(s->min_width > 0) r.w = std::max(r.w, s->min_width + b2);
-	if(s->min_height > 0) r.h = std::max(r.h, s->min_height + b2);
-	if(s->max_width > 0) r.w = std::min(r.w, s->max_width + b2);
-	if(s->max_height > 0) r.h = std::min(r.h, s->max_height + b2);
+	auto hint = [b2](int v) { return std::min(v, 1 << 16) + b2; };
+	if(s->min_width > 0) r.w = std::max(r.w, hint(s->min_width));
+	if(s->min_height > 0) r.h = std::max(r.h, hint(s->min_height));
+	if(s->max_width > 0) r.w = std::min(r.w, hint(s->max_width));
+	if(s->max_height > 0) r.h = std::min(r.h, hint(s->max_height));
 	return r;
 }
 

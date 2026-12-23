@@ -3,6 +3,7 @@
 #include <linux/input-event-codes.h>
 #include <wayland-server-protocol.h>
 #include <algorithm>
+#include <cmath>
 #include <memory>
 
 #include "input/seat.hpp"
@@ -111,13 +112,13 @@ void Cursor::handle_motion_absolute(wl_listener* listener, void* data) {
 	Cursor* self = wl_container_of(listener, self, motion_absolute_);
 	self->owner_->activity();
 
-	auto* ev = static_cast<wlr_pointer_motion_absolute_event*>(data);
-	wlr_cursor_warp_absolute(self->cursor_, &ev->pointer->base, ev->x, ev->y);
-
 	auto* c = self->owner_->constraint();
 	if(self->grab_ == Grab::None && c &&
 	   c->type == WLR_POINTER_CONSTRAINT_V1_LOCKED)
 		return;
+
+	auto* ev = static_cast<wlr_pointer_motion_absolute_event*>(data);
+	wlr_cursor_warp_absolute(self->cursor_, &ev->pointer->base, ev->x, ev->y);
 
 	self->process_motion(ev->time_msec);
 }
@@ -215,7 +216,13 @@ void Cursor::update_grab() {
 
 	b.w = std::max(b.w, kMinW);
 	b.h = std::max(b.h, kMinH);
-	b = grab_client_->constrain(b);
+
+	const float a = grab_client_->aspect();
+	if(a > 0 && !(grab_edges_ & (WLR_EDGE_LEFT | WLR_EDGE_RIGHT))) {
+		const int b2 = 2 * grab_client_->border_width();
+		b.w = static_cast<int>(std::lround((b.h - b2) * a)) + b2;
+	}
+	b = grab_client_->fit(b);
 
 	if(grab_edges_ & WLR_EDGE_LEFT) b.x = grab_box_.x + grab_box_.w - b.w;
 	if(grab_edges_ & WLR_EDGE_TOP) b.y = grab_box_.y + grab_box_.h - b.h;

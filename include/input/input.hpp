@@ -31,17 +31,29 @@ public:
 
 	static void handle_key(wl_listener* listener, void* data);
 	static void handle_modifiers(wl_listener* listener, void* data);
+	static int handle_repeat(void* data);
 
 private:
 	explicit Keyboard(Seat* owner) : owner_(owner) {}
 
 	Seat* owner_ = nullptr;
 	wlr_keyboard_group* wlr_group_ = nullptr;
+	wl_event_source* repeat_timer_ = nullptr;
 
 	Listener key_;
 	Listener modifiers_;
 
+	void stop_repeat() {
+		repeat_code_ = 0;
+		wl_event_source_timer_update(repeat_timer_, 0);
+	}
+
 	int rate_ = 25, delay_ = 600;
+	uint32_t repeat_code_ = 0;
+	uint32_t repeat_held_ = 0;
+	uint32_t repeat_mods_ = 0;
+
+	xkb_keysym_t repeat_sym_ = 0;
 
 	std::unordered_set<uint32_t> consumed_;
 };

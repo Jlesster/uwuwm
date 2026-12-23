@@ -92,10 +92,16 @@ foreach flag : incflags
 endforeach
 
 compat_dir = meson.current_build_dir() / 'wlroots-cxx-compat'
-compat_relpaths = ['wlr/render/color.h', 'wlr/types/wlr_scene.h']
+compat_relpaths = ['wlr/render/color.h', 'scenefx/types/wlr_scene.h']
 
 run_command('mkdir', '-p', compat_dir / 'wlr/render', check: true)
-run_command('mkdir', '-p', compat_dir / 'wlr/types', check: true)
+run_command('mkdir', '-p', compat_dir / 'scenefx/types', check: true)
+
+foreach flag : run_command('pkg-config', '--cflags-only-I', 'scenefx-0.5', check: true).stdout().strip().split(' ')
+  if flag.startswith('-I')
+    wlroots_incdirs += flag.substring(2)
+  endif
+endforeach
 
 foreach relpath : compat_relpaths
   src = ''
@@ -128,6 +134,13 @@ endforeach
 wayland_scanner = find_program('wayland-scanner')
 wl_protocols = dependency('wayland-protocols')
 lua = dependency(['lua5.4', 'lua-5.4', 'lua54', 'lua'], version: '>=5.4')
+scenefx = dependency('scenefx-0.5')
+
+foreach flag : run_command('pkg-config', '--cflags-only-I', 'scenefx-0.5', check: true).stdout().strip().split(' ')
+  if flag.startswith('-I')
+    wlroots_incdirs += flag.substring(2)
+  endif
+endforeach
 
 layer_shell_h = custom_target(
   'wlr-layer-shell-header',
@@ -171,6 +184,7 @@ executable(
     ext_workspace_h,
   ],
   dependencies: [
+    scenefx,
     wlroots,
     lua,
     wayland_server,

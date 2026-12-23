@@ -8,7 +8,9 @@
 #include "wlr/util/edges.h"
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
+#include <string>
 
 namespace uwuwm::shell {
 
@@ -32,11 +34,34 @@ public:
 	virtual bool wants_float() const = 0;
 	virtual wlr_box preferred_size() const = 0;
 	virtual void refresh_configure() = 0;
+	virtual void send_suspended(bool) {};
 
 	wlr_scene_tree* tree() const { return tree_; }
 	bool mapped() const { return mapped_; }
 	uint64_t id() const { return id_; }
 	void raise() { wlr_scene_node_raise_to_top(&tree_->node); }
+
+	bool sticky() const { return sticky_; }
+	void set_sticky(bool on) { sticky_ = on; }
+	bool focusable() const { return focusable_; }
+	void set_focusable(bool on) { focusable_ = on; }
+	float aspect() const { return aspect_; }
+	void set_aspect(float a) { aspect_ = a; }
+
+	const std::string& pad() const { return pad_; }
+	void set_pad(std::string name) { pad_ = std::move(name); }
+	bool locked() const { return locked_; }
+	void set_locked(bool on) { locked_ = on; }
+
+	Rect fit(Rect r) const {
+		r = constrain(r);
+		if(aspect_ > 0) {
+			const int b2 = 2 * border_width_;
+			const int iw = std::max(1, r.w - b2);
+			r.h = static_cast<int>(std::lround(iw / aspect_)) + b2;
+		}
+		return r;
+	}
 
 	void activate(bool on) {
 		active_ = on;
@@ -46,15 +71,15 @@ public:
 
 	void set_geometry(Rect r) {
 		if(fullscreen_) return;
-		if(floating_) r = constrain(r);
+		if(floating_) r = fit(r);
 		box_ = r;
-		const int b = border_width_;
+		const int b = border_width();
 		const int w = std::max(1, r.w - 2 * b);
 		const int h = std::max(1, r.h - 2 * b);
 		inner_w_ = w;
 		inner_h_ = h;
 		configure(r.x + b, r.y + b, w, h);
-		layout_border(w, h);
+		paint();
 	}
 
 	void set_fullscreen_geometry(const Rect& r) {
@@ -71,8 +96,7 @@ public:
 	void set_workspace(size_t i) { ws_ = i; }
 	void set_border_color(bool focused) {
 		const float* col = focused ? border_focused_ : border_unfocused_;
-		for(auto* r : border_)
-			if(r) wlr_scene_rect_set_color(r, col);
+		if(border_) wlr_scene_rect_set_color(border_, col);
 	}
 
 	Monitor* monitor() const { return monitor_; }
@@ -82,24 +106,24 @@ public:
 	void set_fullscreen(bool on) {
 		fullscreen_ = on;
 		send_fullscreen(on);
-		for(auto* r : border_)
-			if(r) wlr_scene_node_set_enabled(&r->node, !on);
+		if(border_) wlr_scene_node_set_enabled(&border_->node, !on);
 	}
 
 	bool floating() const { return floating_; }
 	void set_floating(bool on) {
 		floating_ = on;
+		if(on) bare_ = false;
 		send_tiled(!on);
 	}
 
 	const Rect& box() const { return box_; }
-	int border_width() const { return border_width_; }
+	int border_width() const { return bare_ ? 0 : border_width_; }
 	void move_to(int x, int y) {
 		box_.x = x;
 		box_.y = y;
 		wlr_scene_node_set_position(
-			&tree_->node, x + border_width_, y + border_width_);
-		sync_position(x + border_width_, y + border_width_);
+			&tree_->node, x + border_width(), y + border_width());
+		sync_position(x + border_width(), y + border_width());
 	}
 
 	void apply_config(const config::Config& cfg) {
@@ -108,6 +132,12 @@ public:
 		std::copy_n(cfg.border_unfocused, 4, border_unfocused_);
 		set_border_color(active_);
 		if(mapped_ && !fullscreen_) set_geometry(box_);
+	}
+
+	void set_bare(bool on) { bare_ = on; }
+	void set_corners(fx_corner_radii r) {
+		radii_ = r;
+		paint();
 	}
 
 protected:
@@ -123,26 +153,33 @@ protected:
 	bool init_tree(wlr_scene_tree* parent);
 	void init_borders();
 	void update_clip();
-	void layout_border(int w, int h);
+	void paint();
 
 	Shell* owner_ = nullptr;
 	Monitor* monitor_ = nullptr;
 	wlr_scene_tree* tree_ = nullptr;
 	wlr_scene_tree* content_ = nullptr;
-	wlr_scene_rect* border_[4] = {};
+	wlr_scene_rect* border_ = nullptr;
+	fx_corner_radii radii_{};
 
 	static inline uint64_t next_id_ = 1;
 	const uint64_t id_ = next_id_++;
 
+	bool bare_ = false;
 	bool mapped_ = false;
 	bool fullscreen_ = false;
 	bool floating_ = false;
 	bool active_ = false;
+	bool sticky_ = false;
+	bool focusable_ = false;
+	bool locked_ = false;
 	size_t ws_ = 0;
 	float border_focused_[4] = {};
 	float border_unfocused_[4] = {};
+	float aspect_ = 0;
 	int border_width_ = 2;
 	int inner_w_ = 0, inner_h_ = 0;
+	std::string pad_;
 	Rect box_;
 };
 
@@ -162,26 +199,35 @@ public:
 	Rect constrain(Rect r) const override {
 		const auto& s = toplevel_->current;
 		const int b2 = 2 * border_width_;
-		if(s.min_width > 0)
-			r.w = std::max(r.w, static_cast<int>(s.min_width) + b2);
-		if(s.min_height > 0)
-			r.h = std::max(r.h, static_cast<int>(s.min_height) + b2);
-		if(s.max_width > 0)
-			r.w = std::min(r.w, static_cast<int>(s.max_width) + b2);
-		if(s.max_height > 0)
-			r.h = std::min(r.h, static_cast<int>(s.max_height) + b2);
+		auto hint = [b2](int v) { return std::min(v, 1 << 16) + b2; };
+		if(s.min_width > 0) r.w = std::max(r.w, hint(s.min_width));
+		if(s.min_height > 0) r.h = std::max(r.h, hint(s.min_height));
+		if(s.max_width > 0) r.w = std::min(r.w, hint(s.max_width));
+		if(s.max_height > 0) r.h = std::min(r.h, hint(s.max_height));
 		return r;
 	}
 	bool wants_fullscreen() const override {
 		return toplevel_->requested.fullscreen;
 	}
-	bool wants_float() const override { return toplevel_->parent != nullptr; }
+	bool wants_float() const override {
+		const auto& s = toplevel_->current;
+		const bool fixed = s.min_width > 0 && s.min_height > 0 &&
+						   s.min_width == s.max_width &&
+						   s.min_height == s.max_height;
+		return toplevel_->parent || fixed;
+	}
 	wlr_box preferred_size() const override {
 		return toplevel_->base->geometry;
 	}
 	void refresh_configure() override {
 		if(toplevel_->base->initialized)
 			wlr_xdg_surface_schedule_configure(toplevel_->base);
+	}
+
+	void send_suspended(bool on) override {
+		if(toplevel_->base->initialized &&
+		   wl_resource_get_version(toplevel_->resource) >= 6)
+			wlr_xdg_toplevel_set_suspended(toplevel_, on);
 	}
 
 	void set_decoration(wlr_xdg_toplevel_decoration_v1* deco);
@@ -199,7 +245,8 @@ public:
 protected:
 	void configure(int x, int y, int w, int h) override {
 		wlr_scene_node_set_position(&tree_->node, x, y);
-		wlr_xdg_toplevel_set_size(toplevel_, w, h);
+		if(toplevel_->scheduled.width != w || toplevel_->scheduled.height != h)
+			wlr_xdg_toplevel_set_size(toplevel_, w, h);
 	}
 	void send_activated(bool on) override {
 		wlr_xdg_toplevel_set_activated(toplevel_, on);

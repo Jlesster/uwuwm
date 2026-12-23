@@ -24,6 +24,8 @@ struct Action {
 	std::string name;
 	std::string arg;
 	int n = 0;
+	bool locked = false;
+	bool repeating = false;
 };
 
 class Binds {
@@ -83,17 +85,24 @@ struct OutputRule {
 	std::optional<Position> position;
 };
 
-struct Config {
-	struct ClientRule {
-		struct Pair {
-			int x = 0;
-			int y = 0;
-		};
-		std::optional<std::regex> app_id, title;
-		std::optional<bool> floating, sticky, focusable;
-		std::optional<Pair> size, position;
-		std::optional<float> aspect;
+struct Scratchpad {
+	double width = 0.6, height = 0.6;
+	std::string spawn;
+};
+
+struct ClientRule {
+	struct Pair {
+		int x = 0;
+		int y = 0;
 	};
+	std::optional<std::regex> app_id, title;
+	std::optional<bool> floating, sticky, focusable, keep_aspect;
+	std::optional<Pair> size, position;
+	std::optional<std::string> scratchpad;
+	std::optional<bool> lock;
+};
+
+struct Config {
 
 	// appearance
 	int gap = 8;
@@ -101,6 +110,10 @@ struct Config {
 	int border_width = 2;
 	float border_focused[4] = {0.62f, 0.52f, 0.98f, 1.0f};
 	float border_unfocused[4] = {0.22f, 0.22f, 0.30f, 1.0f};
+
+	std::array<int, 4> rounding = {10, 10, 10, 10};
+	bool smart_gaps = false;
+	bool connected = false;
 
 	// input
 	int repeat_rate = 25;
@@ -132,6 +145,33 @@ struct Config {
 		return fallback;
 	}
 	Binds binds;
+
+	std::vector<ClientRule> rules;
+	ClientRule rule_for(const char* app_id, const char* title) const {
+		ClientRule out;
+		auto take = [](auto& dst, const auto& src) {
+			if(src) dst = src;
+		};
+		for(const ClientRule& r : rules) {
+			if(r.app_id && !std::regex_search(app_id, *r.app_id)) continue;
+			if(r.title && !std::regex_search(title, *r.title)) continue;
+			take(out.floating, r.floating);
+			take(out.sticky, r.sticky);
+			take(out.focusable, r.focusable);
+			take(out.size, r.size);
+			take(out.position, r.position);
+			take(out.keep_aspect, r.keep_aspect);
+			take(out.scratchpad, r.scratchpad);
+			take(out.lock, r.lock);
+		}
+		return out;
+	}
+
+	std::unordered_map<std::string, Scratchpad> scratchpads;
+	Scratchpad scratchpad(const std::string& name) const {
+		const auto it = scratchpads.find(name);
+		return it == scratchpads.end() ? Scratchpad{} : it->second;
+	}
 
 	static Config defaults();
 };

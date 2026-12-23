@@ -2,6 +2,7 @@
 
 #include "shell/client.hpp"
 #include "shell/workspace.hpp"
+#include "wayland/wayland_headers.hpp"
 
 #include <algorithm>
 #include <memory>
@@ -29,7 +30,33 @@ void column(std::vector<Client*>& cs,
 	}
 }
 
+void row(std::vector<Client*>& cs,
+		 size_t first,
+		 size_t count,
+		 int x,
+		 int w,
+		 int y,
+		 int h,
+		 int gap) {
+	if(count == 0) return;
+	const int n = static_cast<int>(count);
+	const int each = (w - gap * (n - 1)) / n;
+	int cx = x;
+	for(size_t i = 0; i < count; ++i) {
+		const int cw = (i == count - 1) ? (x + w - cx) : each;
+		cs[first + i]->set_geometry({cx, y, std::max(1, cw), h});
+		cx += cw + gap;
+	}
+}
+
 }  // namespace
+
+void MasterStack::adjust_ratio(Workspace& ws, Client* c, float delta) {
+	const auto it = std::find(ws.clients.begin(), ws.clients.end(), c);
+	if(it == ws.clients.end()) return;
+	if(it - ws.clients.begin() >= std::max(1, n_master)) delta = -delta;
+	ratio = std::clamp(ratio + delta, 0.1f, 0.9f);
+}
 
 void MasterStack::arrange(Workspace& ws, const Rect& area) {
 	const size_t n = ws.clients.size();
@@ -43,6 +70,18 @@ void MasterStack::arrange(Workspace& ws, const Rect& area) {
 	const size_t nm =
 		std::clamp<size_t>(static_cast<size_t>(std::max(1, n_master)), 1, n);
 	const size_t ns = n - nm;
+
+	if(stack_below) {
+		if(ns == 0) {
+			row(ws.clients, 0, nm, r.x, r.w, r.y, r.h, gap);
+			return;
+		}
+		const int mh = static_cast<int>(r.h * ratio) - gap / 2;
+		const int sy = r.y + mh + gap;
+		row(ws.clients, 0, nm, r.x, r.w, r.y, mh, gap);
+		row(ws.clients, nm, ns, r.x, r.w, sy, r.y + r.h - sy, gap);
+		return;
+	}
 
 	if(ns == 0) {
 		column(ws.clients, 0, nm, r.x, r.w, r.y, r.h, gap);
@@ -79,7 +118,8 @@ void DwindleLayout::place(Node* n, std::vector<Client*>& order) {
 	}
 
 	const Rect& b = n->box;
-	const bool horiz = preserve_split ? n->horiz : b.w > b.h;
+	const bool horiz = (n->locked || preserve_split) ? n->horiz : b.w > b.h;
+	n->horiz = horiz;
 	if(horiz) {
 		const int aw = static_cast<int>(b.w * n->ratio);
 		n->a->box = {b.x, b.y, aw, b.h};
@@ -91,6 +131,22 @@ void DwindleLayout::place(Node* n, std::vector<Client*>& order) {
 	}
 	place(n->a.get(), order);
 	place(n->b.get(), order);
+}
+
+void DwindleLayout::toggle_split(Client* c) {
+	const auto it = leaves_.find(c);
+	if(it == leaves_.end() || !it->second->parent) return;
+	Node* p = it->second->parent;
+	p->horiz = !p->horiz;
+	p->locked = true;
+}
+
+void DwindleLayout::adjust_ratio(Workspace&, Client* c, float delta) {
+	const auto it = leaves_.find(c);
+	if(it == leaves_.end() || !it->second->parent) return;
+	Node* p = it->second->parent;
+	if(p->b.get() == it->second) delta = -delta;
+	p->ratio = std::clamp(p->ratio + delta, 0.1f, 0.9f);
 }
 
 DwindleLayout::Node* DwindleLayout::last_leaf(Node* n) {
@@ -172,4 +228,3 @@ void DwindleLayout::client_removed(Workspace&, Client* c) {
 }
 
 }  // namespace uwuwm::shell
-

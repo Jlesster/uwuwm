@@ -4,15 +4,22 @@
 #include <wayland-util.h>
 
 #include <algorithm>
+#include <climits>
+#include <cstddef>
+#include <cstdint>
 #include <iostream>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
+#include "config/config.hpp"
+#include "core/spawn.hpp"
 #include "shell/client.hpp"
 #include "shell/layer_surface.hpp"
 #include "shell/layout.hpp"
 #include "shell/monitor.hpp"
 #include "shell/popup.hpp"
+#include "shell/rect.hpp"
 #include "shell/workspace.hpp"
 #include "shell/x_client.hpp"
 #include "wayland/wayland_headers.hpp"
@@ -196,6 +203,112 @@ void Shell::reassign(Client* c) {
 	arrange(*m);
 }
 
+static void place(Client* c, const Rect& a, const config::ClientRule& r) {
+	Rect b = c->box();
+	const int b2 = 2 * c->border_width();
+	if(r.size) {
+		b.w = r.size->x + b2;
+		b.h = r.size->y + b2;
+	}
+
+	if(r.keep_aspect.value_or(false))
+		c->set_aspect(static_cast<float>(std::max(1, b.w - b2)) /
+					  std::max(1, b.h - b2));
+
+	b = c->fit(b);
+	b.x = a.x + (a.w - b.w) / 2;
+	b.y = a.y + (a.h - b.h) / 2;
+	if(r.position) {
+		const auto [x, y] = *r.position;
+		b.x = a.x + x + (x < 0 ? a.w - b.w : 0);
+		b.y = a.y + y + (y < 0 ? a.h - b.h : 0);
+	}
+	c->set_geometry(b);
+}
+
+bool Shell::pad_shown(const std::string& name, const Monitor& m) const {
+	for(const auto& c : clients_)
+		if(c->mapped() && c->pad() == name && c->monitor() == &m &&
+		   c->workspace() == m.current)
+			return true;
+	return false;
+}
+
+void Shell::show_pad_client(Client* c, Monitor& m) {
+	for(Client* o : m.ws().all())
+		if(o != c && o->fullscreen()) set_fullscreen(o, false);
+
+	detach(c);
+	c->set_floating(true);
+	insert(c, m, m.current, nullptr);
+	wlr_scene_node_reparent(&c->tree()->node, layer_for(c));
+
+	const config::Scratchpad p = cfg_->scratchpad(c->pad());
+	const int b2 = 2 * c->border_width();
+	auto px = [b2](double v, int area) {
+		return std::max(1, static_cast<int>(v <= 1 ? v * area - b2 : v));
+	};
+	config::ClientRule r;
+	r.size = {px(p.width, m.usable.w), px(p.height, m.usable.h)};
+	place(c, m.usable, r);
+	c->raise();
+	arrange(m);
+}
+
+void Shell::hide_client(Client* c) {
+	if(!c->monitor()) return;
+	if(c->fullscreen()) set_fullscreen(c, false);
+	Monitor& m = *c->monitor();
+	detach(c);
+	c->set_monitor(nullptr);
+	c->set_visible(false);
+	arrange(m);
+}
+
+Client* Shell::toggle_scratchpad(const std::string& name) {
+	Monitor* m = active_monitor();
+	if(!m) return nullptr;
+
+	std::vector<Client*> members;
+	for(const auto& c : clients_)
+		if(c->mapped() && c->pad() == name) members.push_back(c.get());
+
+	if(members.empty()) {
+		const config::Scratchpad p = cfg_->scratchpad(name);
+		if(!p.spawn.empty()) {
+			wanted_.insert(name);
+			uwuwm::spawn(p.spawn);
+		}
+		return nullptr;
+	}
+	wanted_.erase(name);
+
+	if(pad_shown(name, *m)) {
+		for(Client* c : members) hide_client(c);
+		return nullptr;
+	}
+	for(Client* c : members) show_pad_client(c, *m);
+	return members.back();
+}
+
+void Shell::send_to_scratchpad(Client* c, const std::string& name) {
+	if(!c || c->locked() || name.empty()) return;
+	c->set_pad(name);
+	hide_client(c);
+}
+
+void Shell::release_from_scratchpad(Client* c) {
+	if(!c || c->locked() || c->pad().empty()) return;
+	c->set_pad("");
+	if(c->monitor()) return;
+	if(Monitor* m = active_monitor()) {
+		insert(c, *m, m->current, nullptr);
+		wlr_scene_node_reparent(&c->tree()->node, layer_for(c));
+		c->raise();
+		arrange(*m);
+	}
+}
+
 void Shell::client_mapped(Client* c) {
 	std::cerr << "[INFO] map: '" << c->title() << "' (" << c->app_id() << ")\n";
 	Monitor* m = active_monitor();
@@ -210,15 +323,39 @@ void Shell::client_mapped(Client* c) {
 	for(Client* o : snapshot)
 		if(o->fullscreen()) set_fullscreen(o, false);
 
+	const config::ClientRule r = cfg_->rule_for(c->app_id(), c->title());
+	c->set_focusable(r.focusable.value_or(true));
+	c->set_sticky(r.sticky.value_or(false));
+	c->set_aspect(0);
+
+	c->set_pad(r.scratchpad.value_or(""));
+	c->set_locked(!c->pad().empty() && r.lock.value_or(true));
+	if(!c->pad().empty()) {
+		const bool show = wanted_.contains(c->pad()) || pad_shown(c->pad(), *m);
+		c->set_monitor(nullptr);
+		c->set_visible(false);
+		if(show) {
+			show_pad_client(c, *m);
+			if(hooks.map) hooks.map(c);
+		}
+		return;
+	}
+
 	insert(c, *m, m->current, target);
+	const bool wants = c->wants_float() || r.size || r.position ||
+					   r.keep_aspect.value_or(false) || c->sticky();
+	if(r.floating.value_or(wants)) {
+		set_floating(c, true);
+		place(c, m->usable, r);
+	}
 	if(c->wants_fullscreen()) set_fullscreen(c, true);
-	if(c->wants_float()) set_floating(c, true);
 	arrange(*m);
 	if(hooks.map) hooks.map(c);
 }
 
 void Shell::client_unmapped(Client* c) {
 	std::cerr << "[INFO] unmap: '" << c->title() << std::endl;
+	if(c->fullscreen()) set_fullscreen(c, false);
 	detach(c);
 	c->set_monitor(nullptr);
 	arrange();
@@ -256,7 +393,8 @@ Client* Shell::client_under(double x, double y) const {
 std::vector<Client*> Shell::clients() const {
 	std::vector<Client*> v;
 	for(const auto& c : clients_)
-		if(c->mapped() && c->monitor()) v.push_back(c.get());
+		if(c->mapped() && (c->monitor() || !c->pad().empty()))
+			v.push_back(c.get());
 	return v;
 }
 
@@ -266,6 +404,27 @@ Client* Shell::find_client(uint64_t id) const {
 	return nullptr;
 }
 
+static void
+round_corners(const Workspace& ws, std::array<int, 4> radius, bool joined) {
+	int x0 = INT_MAX, y0 = INT_MAX, x1 = INT_MIN, y1 = INT_MIN;
+	for(const Client* c : ws.clients) {
+		const Rect& b = c->box();
+		x0 = std::min(x0, b.x), y0 = std::min(y0, b.y);
+		x1 = std::max(x1, b.x + b.w), y1 = std::max(y1, b.y + b.h);
+	}
+	for(Client* c : ws.clients) {
+		const Rect& b = c->box();
+		const bool l = !joined || b.x - x0 <= 2;
+		const bool t = !joined || b.y - y0 <= 2;
+		const bool r = !joined || x1 - (b.x + b.w) <= 2;
+		const bool d = !joined || y1 - (b.y + b.h) <= 2;
+		c->set_corners(corner_radii_new(t && l ? radius[0] : 0,
+										t && r ? radius[1] : 0,
+										d && r ? radius[2] : 0,
+										d && l ? radius[3] : 0));
+	}
+}
+
 void Shell::arrange() {
 	for(auto& m : monitors_) arrange(*m);
 }
@@ -273,15 +432,29 @@ void Shell::arrange() {
 void Shell::arrange(Monitor& m) {
 	if(m.usable.w <= 0 || m.usable.h <= 0) return;
 	Workspace& ws = m.ws();
+
+	const size_t n = ws.clients.size();
+	const bool lone = cfg_->smart_gaps && n == 1;
+	const bool joined = cfg_->connected && n > 1;
+	for(Client* c : ws.clients) c->set_bare(lone);
+	ws.layout->set_gaps(lone || joined ? 0 : cfg_->gap,
+						lone ? 0 : cfg_->outer_gap);
 	ws.layout->arrange(ws, m.usable);
-	for(Client* c : ws.floating)
+	round_corners(ws, lone ? std::array<int, 4>{} : cfg_->rounding, joined);
+
+	for(Client* c : ws.floating) {
+		const auto& [tl, tr, br, bl] = cfg_->rounding;
+		c->set_corners(corner_radii_new(tl, tr, br, bl));
 		if(!c->fullscreen()) c->set_geometry(c->box());
+	}
+
 	for(Client* c : ws.all())
 		if(c->fullscreen()) c->set_fullscreen_geometry(m.full);
 }
 
 void Shell::set_floating(Client* c, bool on) {
 	if(!c || !c->monitor() || c->floating() == on) return;
+	if(c->locked() && !on) return;
 	if(c->fullscreen()) set_fullscreen(c, false);
 
 	Monitor& m = *c->monitor();
@@ -315,6 +488,7 @@ void Shell::set_floating(Client* c, bool on) {
 
 void Shell::set_fullscreen(Client* c, bool on) {
 	if(!c) return;
+	if(on && !c->monitor() && !c->pad().empty()) return;
 	if(c->fullscreen() == on) {
 		c->refresh_configure();
 		return;
@@ -380,8 +554,32 @@ void Shell::toggle_layout() {
 	arrange(*m);
 }
 
+void Shell::toggle_split(Client* c) {
+	if(!c || !c->monitor() || c->floating()) return;
+	Monitor& m = *c->monitor();
+	m.workspaces[c->workspace()].layout->toggle_split(c);
+	arrange(m);
+}
+
+void Shell::adjust_ratio(Client* c, float delta) {
+	if(!c || !c->monitor() || c->floating()) return;
+	Monitor& m = *c->monitor();
+	Workspace& ws = m.workspaces[c->workspace()];
+	ws.layout->adjust_ratio(ws, c, delta);
+	arrange(m);
+}
+
 void Shell::show_workspace(Monitor& m, size_t idx) {
 	if(idx >= m.workspaces.size() || idx == m.current) return;
+
+	auto& from = m.ws().floating;
+	for(Client* c : std::vector<Client*>(from)) {
+		if(!c->sticky() || c->fullscreen()) continue;
+		std::erase(from, c);
+		m.workspaces[idx].floating.push_back(c);
+		c->set_workspace(idx);
+	}
+
 	wlr_ext_workspace_handle_v1_set_active(m.ws().handle, false);
 	for(Client* c : m.ws().all()) c->set_visible(false);
 	m.current = idx;
@@ -395,6 +593,8 @@ void Shell::switch_workspace(size_t idx) {
 }
 
 void Shell::reveal(Client* c) {
+	if(c && !c->monitor() && !c->pad().empty())
+		if(Monitor* m = active_monitor()) show_pad_client(c, *m);
 	if(!c || !c->monitor()) return;
 	Monitor& m = *c->monitor();
 	show_workspace(m, c->workspace());
@@ -406,6 +606,7 @@ void Shell::move_to_workspace(Client* c, size_t idx) {
 	if(!c || !c->monitor()) return;
 	Monitor& m = *c->monitor();
 	if(idx >= m.workspaces.size() || idx == c->workspace()) return;
+	c->set_pad("");
 	detach(c);
 	insert(c, m, idx, nullptr);
 	arrange(m);
@@ -414,7 +615,8 @@ void Shell::move_to_workspace(Client* c, size_t idx) {
 Client* Shell::neighbor(Client* from, int dir) const {
 	Monitor* m = from && from->monitor() ? from->monitor() : active_monitor();
 	if(!m) return nullptr;
-	const std::vector<Client*> v = m->ws().all();
+	std::vector<Client*> v = m->ws().all();
+	std::erase_if(v, [](const Client* c) { return !c->focusable(); });
 	if(v.empty()) return nullptr;
 	auto it = std::find(v.begin(), v.end(), from);
 	if(it == v.end()) return v.front();
@@ -523,7 +725,7 @@ void Shell::add_monitor(wlr_output* output) {
 	}
 
 	for(auto& c : clients_)
-		if(c->mapped() && !c->monitor())
+		if(c->mapped() && !c->monitor() && c->pad().empty())
 			insert(c.get(), added, c->workspace(), nullptr);
 }
 

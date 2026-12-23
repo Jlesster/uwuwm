@@ -69,6 +69,7 @@ public:
 		if(cursor_) cursor_->release(c);
 	}
 
+	bool bind_repeats = false;
 	void set_keybind_handler(KeybindFn fn) { on_keybind_ = std::move(fn); }
 
 	bool handle_mousebind(uint32_t mods, uint32_t button, shell::Client* c) {

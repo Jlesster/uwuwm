@@ -102,6 +102,48 @@ template <auto M> void get(lua_State* L, const Config& c) {
 	}
 }
 
+constexpr const char* kCorners[4] = {
+	"top_left", "top_right", "bottom_right", "bottom_left"};
+
+const char* set_rounding(lua_State* L, Config& c) {
+	constexpr const char* want =
+		"0-100, or {top_left=, top_right=, bottom_right=, bottom_left=}";
+	auto read = [L](int idx, int& dst) {
+		int ok = 0;
+		const lua_Integer v = lua_tointegerx(L, idx, &ok);
+		if(!ok || v < 0 || v > 100) return false;
+		dst = static_cast<int>(v);
+		return true;
+	};
+
+	std::array<int, 4> out{};
+	if(lua_type(L, 3) == LUA_TNUMBER) {
+		if(!read(3, out[0])) return want;
+		out.fill(out[0]);
+	} else if(lua_istable(L, 3)) {
+		lua_pushnil(L);
+		while(lua_next(L, 3)) {
+			if(lua_type(L, -2) != LUA_TSTRING) return want;
+			const std::string_view k = lua_tostring(L, -2);
+			size_t i = 0;
+			while(i < 4 && k != kCorners[i]) ++i;
+			if(i == 4 || !read(-1, out[i])) return want;
+			lua_pop(L, 1);
+		}
+	} else return want;
+
+	c.rounding = out;
+	return nullptr;
+}
+
+void get_rounding(lua_State* L, const Config& c) {
+	lua_createtable(L, 0, 4);
+	for(int i = 0; i < 4; ++i) {
+		lua_pushinteger(L, c.rounding[i]);
+		lua_setfield(L, -2, kCorners[i]);
+	}
+}
+
 struct Option {
 	const char* ns;
 	const char* name;
@@ -120,7 +162,7 @@ const Option kOptions[] = {
 	OPT("window", "border_focused", border_focused),
 	OPT("window", "border_unfocused", border_unfocused),
 
-	{"layout", "default", set_layout, get<&Config::default_layout>},
+	{"layout", "default",  set_layout,	 get<&Config::default_layout>},
 	OPT("layout", "gap", gap, 0, 500),
 	OPT("layout", "outer_gap", outer_gap, 0, 500),
 
@@ -137,6 +179,10 @@ const Option kOptions[] = {
 	OPT("input", "disable_while_typing", disable_while_typing),
 	OPT("input", "accel_speed", accel_speed, -1, 1),
 	OPT("input", "flat_accel", flat_accel),
+
+	{"window", "rounding", set_rounding, get_rounding				 },
+	OPT("layout", "smart_gaps", smart_gaps),
+	OPT("layout", "connected", connected),
 };
 
 #undef OPT
@@ -243,6 +289,85 @@ int monitors_newindex(lua_State* L) {
 	return 0;
 }
 
+bool read_pair(lua_State* L,
+			   const char* a,
+			   const char* b,
+			   std::optional<config::ClientRule::Pair>& out) {
+	if(!lua_istable(L, -1)) return false;
+	int oka = 0, okb = 0;
+	lua_getfield(L, -1, a);
+	const int x = static_cast<int>(lua_tointegerx(L, -1, &oka));
+	lua_getfield(L, -2, b);
+	const int y = static_cast<int>(lua_tointegerx(L, -1, &okb));
+	lua_pop(L, 2);
+	if(oka && okb) out = config::ClientRule::Pair{x, y};
+	return oka && okb;
+}
+
+const char* parse_rule(lua_State* L, config::ClientRule& r) {
+	lua_pushnil(L);
+	while(lua_next(L, 1)) {
+		if(lua_type(L, -2) != LUA_TSTRING) return "keys must be strings";
+		const std::string_view k = lua_tostring(L, -2);
+
+		if(k == "app_id" || k == "title") {
+			if(lua_type(L, -1) != LUA_TSTRING)
+				return "app_id/title: expected a string";
+			try {
+				(k == "title" ? r.title : r.app_id)
+					.emplace(lua_tostring(L, -1));
+			} catch(const std::regex_error&) {
+				return "app_id/title: bad regex";
+			}
+		} else if(k == "float" || k == "sticky" || k == "focusable" ||
+				  k == "keep_aspect") {
+			if(!lua_isboolean(L, -1))
+				return "float/sticky/focusable/keep_aspect: expected a boolean";
+			auto& field = k == "float"		 ? r.floating
+						  : k == "sticky"	 ? r.sticky
+						  : k == "focusable" ? r.focusable
+											 : r.keep_aspect;
+			field = lua_toboolean(L, -1);
+		} else if(k == "size") {
+			if(!read_pair(L, "w", "h", r.size) || r.size->x <= 0 ||
+			   r.size->y <= 0)
+				return "size: expected {w=, h=}";
+		} else if(k == "position") {
+			if(!read_pair(L, "x", "y", r.position))
+				return "position: expected {x=, y=}";
+		} else if(k == "scratchpad") {
+			if(lua_type(L, -1) != LUA_TSTRING)
+				return "scratchpad: expected a name";
+			r.scratchpad = lua_tostring(L, -1);
+		} else if(k == "lock") {
+			if(!lua_isboolean(L, -1)) return "lock: expected a boolean";
+			r.lock = lua_toboolean(L, -1);
+		} else {
+			return "unknown key (app_id, title, float, size, position, "
+				   "sticky, keep_aspect, focusable, scratchpad, lock)";
+		}
+		lua_pop(L, 1);
+	}
+	if(!r.app_id && !r.title) return "needs an app_id or a title";
+	return nullptr;
+}
+
+int l_rule(lua_State* L) {
+	Runtime* rt = self(L);
+	luaL_checktype(L, 1, LUA_TTABLE);
+	if(!rt->loading())
+		return luaL_error(L, "uwu.rule only works while the config loads");
+
+	const char* err = nullptr;
+	{
+		config::ClientRule r;
+		err = parse_rule(L, r);
+		if(!err) rt->config.rules.push_back(std::move(r));
+	}
+	if(err) return luaL_error(L, "uwu.rule: %s", err);
+	return 0;
+}
+
 int l_autostart(lua_State* L) {
 	const char* cmd = luaL_checkstring(L, 1);
 	self(L)->config.autostart.emplace_back(cmd);
@@ -251,8 +376,6 @@ int l_autostart(lua_State* L) {
 
 int l_spawn(lua_State* L) {
 	const char* cmd = luaL_checkstring(L, 1);
-	if(self(L)->loading())
-		return luaL_error(L, "use uwu.autostart at the top level");
 	uwuwm::spawn(cmd);
 	return 0;
 }
@@ -263,18 +386,44 @@ struct Combo {
 	bool mouse = false;
 };
 
+uint32_t single_char(std::string_view s) {
+	if(s.empty()) return 0;
+	const auto c = static_cast<unsigned char>(s[0]);
+	const size_t len = c < 0x80			? 1
+					   : (c >> 5) == 6	? 2
+					   : (c >> 4) == 14 ? 3
+					   : (c >> 3) == 30 ? 4
+										: 0;
+	if(s.size() != len) return 0;
+	uint32_t cp = len == 1 ? c : c & (0x7F >> len);
+	for(size_t i = 1; i < len; ++i) cp = (cp << 6) | (s[i] & 0x3F);
+	return cp;
+}
+
+std::string_view trim(std::string_view s) {
+	constexpr std::string_view ws = " \t";
+	const size_t first = s.find_first_not_of(ws);
+	if(first == std::string_view::npos) return {};
+	return s.substr(first, s.find_last_not_of(ws) - first + 1);
+}
+
 bool parse_combo(std::string_view s, Combo& out) {
 	while(true) {
-		const size_t plus = s.find('+');
-		std::string tok(s.substr(0, plus));
+		s = trim(s);
+		const size_t plus = s.find('+', 1);
+		std::string tok(trim(s.substr(0, plus)));
 		if(plus == std::string_view::npos) {
 			out.mouse = tok.starts_with("mouse:");
-			if(!out.mouse)
+			if(out.mouse) {
+				if(tok == "mouse:left") out.code = BTN_LEFT;
+				else if(tok == "mouse:right") out.code = BTN_RIGHT;
+				else if(tok == "mouse:middle") out.code = BTN_MIDDLE;
+			} else if(const uint32_t cp = single_char(tok)) {
+				out.code = xkb_keysym_to_lower(xkb_utf32_to_keysym(cp));
+			} else {
 				out.code = xkb_keysym_from_name(tok.c_str(),
 												XKB_KEYSYM_CASE_INSENSITIVE);
-			else if(tok == "mouse:left") out.code = BTN_LEFT;
-			else if(tok == "mouse:right") out.code = BTN_RIGHT;
-			else if(tok == "mouse:middle") out.code = BTN_MIDDLE;
+			}
 			return out.code != 0;
 		}
 		for(char& ch : tok) ch = std::tolower(static_cast<unsigned char>(ch));
@@ -287,10 +436,50 @@ bool parse_combo(std::string_view s, Combo& out) {
 	}
 }
 
+// flags, plus (if `commands`) a list of strings to pipe together
+const char*
+parse_bind_table(lua_State* L, int idx, bool commands, config::Action& a) {
+	lua_pushnil(L);
+	while(lua_next(L, idx)) {
+		if(lua_type(L, -2) == LUA_TNUMBER) {
+			if(!commands) return "commands don't go in the options table";
+		} else {
+			if(lua_type(L, -2) != LUA_TSTRING) return "bad key";
+			const std::string_view k = lua_tostring(L, -2);
+			if(!lua_isboolean(L, -1)) return "options must be booleans";
+			if(k == "locked") a.locked = lua_toboolean(L, -1);
+			else if(k == "repeating") a.repeating = lua_toboolean(L, -1);
+			else return "unknown option (locked, repeating)";
+		}
+		lua_pop(L, 1);
+	}
+	if(!commands) return nullptr;
+
+	const auto n = static_cast<lua_Integer>(lua_rawlen(L, idx));
+	if(n == 0) return "no command in the table";
+	for(lua_Integer i = 1; i <= n; ++i) {
+		lua_rawgeti(L, idx, i);
+		if(lua_type(L, -1) != LUA_TSTRING) return "commands must be strings";
+		const std::string cmd = lua_tostring(L, -1);
+		// subshells keep a || or ; inside one command from eating the pipe
+		if(n == 1) a.arg = cmd;
+		else a.arg += (i > 1 ? " | ( " : "( ") + cmd + " )";
+		lua_pop(L, 1);
+	}
+	return nullptr;
+}
+
+// bind(combo, fn, [opts]) or bind(combo, {cmd, ..., opts})
 int l_bind(lua_State* L) {
 	Runtime* rt = self(L);
 	const char* str = luaL_checkstring(L, 1);
-	luaL_checktype(L, 2, LUA_TFUNCTION);
+	const bool commands = lua_istable(L, 2);
+	if(!commands) luaL_checktype(L, 2, LUA_TFUNCTION);
+	if(!lua_isnoneornil(L, 3)) {
+		if(commands)
+			return luaL_error(L, "uwu.bind: put options in the command table");
+		luaL_checktype(L, 3, LUA_TTABLE);
+	}
 	if(!rt->loading())
 		return luaL_error(L, "uwu.bind only works while the config loads");
 
@@ -298,15 +487,28 @@ int l_bind(lua_State* L) {
 	if(!parse_combo(str, k))
 		return luaL_error(L, "uwu.bind: bad key combo \"%s\"", str);
 
-	if(!rt->own_binds) {
-		rt->config.binds.clear();
-		rt->own_binds = true;
-	}
+	const char* err = nullptr;
+	{
+		config::Action a;
+		a.name = commands ? "spawn" : "lua";
+		if(commands) err = parse_bind_table(L, 2, true, a);
+		else if(lua_istable(L, 3)) err = parse_bind_table(L, 3, false, a);
 
-	lua_settop(L, 2);
-	const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
-	if(k.mouse) rt->config.binds.bind_mouse(k.mods, k.code, {"lua", "", ref});
-	else rt->config.binds.bind(k.mods, k.code, {"lua", "", ref});
+		if(!err) {
+			if(!commands) {
+				lua_pushvalue(L, 2);
+				a.n = luaL_ref(L, LUA_REGISTRYINDEX);
+			}
+			if(!rt->own_binds) {
+				rt->config.binds.clear();
+				rt->own_binds = true;
+			}
+			if(k.mouse)
+				rt->config.binds.bind_mouse(k.mods, k.code, std::move(a));
+			else rt->config.binds.bind(k.mods, k.code, std::move(a));
+		}
+	}
+	if(err) return luaL_error(L, "uwu.bind(\"%s\"): %s", str, err);
 	return 0;
 }
 
@@ -366,6 +568,11 @@ void push_client(lua_State* L, const Runtime& rt, shell::Client* c) {
 	lua_setfield(L, -2, "fullscreen");
 	lua_pushboolean(L, c == rt.host().focused());
 	lua_setfield(L, -2, "focused");
+
+	if(!c->pad().empty()) {
+		lua_pushstring(L, c->pad().c_str());
+		lua_setfield(L, -2, "scratchpad");
+	}
 }
 
 int l_client_focused(lua_State* L) {
@@ -413,6 +620,87 @@ int l_workspace_current(lua_State* L) {
 	return 1;
 }
 
+int l_layout_ratio(lua_State* L) {
+	const int n = static_cast<int>(luaL_checkinteger(L, 1));
+	if(shell::Client* c = client_arg(L, 2))
+		self(L)->host().run({"ratio", "", n}, c);
+	return 0;
+}
+
+const char* parse_scratchpad(lua_State* L, config::Scratchpad& p) {
+	lua_pushnil(L);
+	while(lua_next(L, 2)) {
+		if(lua_type(L, -2) != LUA_TSTRING) return "keys must be strings";
+		const std::string_view k = lua_tostring(L, -2);
+		if(k == "width" || k == "height") {
+			const lua_Number v = lua_tonumber(L, -1);
+			if(!(v > 0 && v <= 10000)) return "width/height: out of range";
+			(k == "width" ? p.width : p.height) = v;
+		} else if(k == "spawn") {
+			if(lua_type(L, -1) != LUA_TSTRING)
+				return "spawn: expected a string";
+			p.spawn = lua_tostring(L, -1);
+		} else return "unknown key (width, height, spawn)";
+		lua_pop(L, 1);
+	}
+	return nullptr;
+}
+
+int l_pad_define(lua_State* L) {
+	Runtime* rt = self(L);
+	const char* name = luaL_checkstring(L, 1);
+	if(!lua_isnoneornil(L, 2)) luaL_checktype(L, 2, LUA_TTABLE);
+	if(!rt->loading())
+		return luaL_error(L, "define only works while the config loads");
+
+	const char* err = nullptr;
+	{
+		config::Scratchpad p;
+		if(lua_istable(L, 2)) err = parse_scratchpad(L, p);
+		if(!err) rt->config.scratchpads[name] = std::move(p);
+	}
+	if(err) return luaL_error(L, "uwu.scratchpad \"%s\": %s", name, err);
+	return 0;
+}
+
+int l_pad_toggle(lua_State* L) {
+	const char* name = luaL_checkstring(L, 1);
+	live(L)->host().run({"scratchpad_toggle", name, 0}, nullptr);
+	return 0;
+}
+
+// send(name, [id])
+int l_pad_send(lua_State* L) {
+	const char* name = luaL_checkstring(L, 1);
+	if(shell::Client* c = client_arg(L, 2))
+		self(L)->host().run({"scratchpad_send", name, 0}, c);
+	return 0;
+}
+
+int l_run_deferred(lua_State* L) {
+	const int n = static_cast<int>(lua_tointeger(L, lua_upvalueindex(2)));
+	lua_pushvalue(L, lua_upvalueindex(1));
+	for(int i = 1; i <= n; ++i) lua_pushvalue(L, lua_upvalueindex(2 + i));
+	lua_call(L, n, 0);
+	return 0;
+}
+
+// at load time, capture the args and hand back a callback
+int l_deferrable(lua_State* L) {
+	const int n = lua_gettop(L);
+	luaL_argcheck(L, n <= 8, 9, "too many arguments");
+	lua_pushvalue(L, lua_upvalueindex(2));
+	lua_insert(L, 1);
+	if(!self(L)->loading()) {
+		lua_call(L, n, LUA_MULTRET);
+		return lua_gettop(L);
+	}
+	lua_pushinteger(L, n);
+	lua_insert(L, 2);
+	lua_pushcclosure(L, l_run_deferred, n + 2);
+	return 1;
+}
+
 // rawset, because the option namespaces have a __newindex
 void add_action(lua_State* L,
 				Runtime* rt,
@@ -426,31 +714,54 @@ void add_action(lua_State* L,
 	lua_rawset(L, -3);
 }
 
+void add_deferred(lua_State* L,
+				  Runtime* rt,
+				  const char* name,
+				  lua_CFunction fn,
+				  const char* action = "") {
+	lua_pushstring(L, name);
+	lua_pushlightuserdata(L, rt);
+	lua_pushlightuserdata(L, rt);
+	lua_pushstring(L, action);
+	lua_pushcclosure(L, fn, 2);
+	lua_pushcclosure(L, l_deferrable, 2);
+	lua_rawset(L, -3);
+}
+
 void add_actions(lua_State* L, Runtime* rt) {
 	lua_newtable(L);
-	add_action(L, rt, "close", l_client_action, "close");
-	add_action(L, rt, "focus", l_client_action, "focus");
-	add_action(L, rt, "drag", l_client_action, "move_window");
-	add_action(L, rt, "resize", l_client_action, "resize_window");
-	add_action(L, rt, "float", l_client_toggle, "toggle_float");
-	add_action(L, rt, "fullscreen", l_client_toggle, "fullscreen");
-	add_action(L, rt, "next", l_action, "focus_next");
-	add_action(L, rt, "prev", l_action, "focus_prev");
+	add_deferred(L, rt, "close", l_client_action, "close");
+	add_deferred(L, rt, "focus", l_client_action, "focus");
+	add_deferred(L, rt, "drag", l_client_action, "move_window");
+	add_deferred(L, rt, "resize", l_client_action, "resize_window");
+	add_deferred(L, rt, "float", l_client_toggle, "toggle_float");
+	add_deferred(L, rt, "fullscreen", l_client_toggle, "fullscreen");
+	add_deferred(L, rt, "next", l_action, "focus_next");
+	add_deferred(L, rt, "prev", l_action, "focus_prev");
 	add_action(L, rt, "focused", l_client_focused);
 	add_action(L, rt, "list", l_client_list);
 	lua_setfield(L, -2, "client");
 
 	lua_getfield(L, -1, "workspace");
-	add_action(L, rt, "focus", l_workspace_focus);
-	add_action(L, rt, "move", l_workspace_move);
+	add_deferred(L, rt, "focus", l_workspace_focus);
+	add_deferred(L, rt, "move", l_workspace_move);
 	add_action(L, rt, "current", l_workspace_current);
 	lua_pop(L, 1);
 
 	lua_getfield(L, -1, "layout");
-	add_action(L, rt, "toggle", l_action, "toggle_layout");
+	add_deferred(L, rt, "toggle", l_action, "toggle_layout");
+	add_deferred(L, rt, "toggle_split", l_client_action, "toggle_split");
+	add_deferred(L, rt, "ratio", l_layout_ratio);
 	lua_pop(L, 1);
 
-	add_action(L, rt, "quit", l_action, "quit");
+	lua_newtable(L);
+	add_action(L, rt, "define", l_pad_define);
+	add_deferred(L, rt, "toggle", l_pad_toggle);
+	add_deferred(L, rt, "send", l_pad_send);
+	add_deferred(L, rt, "release", l_client_action, "scratchpad_release");
+	lua_setfield(L, -2, "scratchpad");
+
+	add_deferred(L, rt, "quit", l_action, "quit");
 }
 
 void add_namespace(lua_State* L,
@@ -551,8 +862,9 @@ bool Runtime::run(const std::string& path, std::string& error) {
 		add_namespace(L_, this, ns, option_index, option_newindex);
 	add_namespace(L_, this, "monitors", nullptr, monitors_newindex);
 	add_function(L_, this, "autostart", l_autostart);
-	add_function(L_, this, "spawn", l_spawn);
+	add_deferred(L_, this, "spawn", l_spawn);
 	add_function(L_, this, "bind", l_bind);
+	add_function(L_, this, "rule", l_rule);
 	add_actions(L_, this);
 	lua_setglobal(L_, "uwu");
 

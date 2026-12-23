@@ -190,6 +190,11 @@ void Seat::blur_layer_on_demand() {
 }
 
 void Seat::focus(shell::Client* c, bool raise) {
+	if(c && !c->focusable()) {
+		if(raise) c->raise();
+		return;
+	}
+
 	if(c == focused_) {
 		if(c && raise) c->raise();
 		return;
@@ -214,7 +219,7 @@ void Seat::focus(shell::Client* c, bool raise) {
 void Seat::refocus(shell::Client* except) {
 	if(shell_ && cursor_) {
 		shell::Client* under = shell_->client_under(cursor_->x(), cursor_->y());
-		if(under && under != except) {
+		if(under && under != except && under->focusable()) {
 			cursor_->set_hover(under);
 			focus(under, false);
 			return;

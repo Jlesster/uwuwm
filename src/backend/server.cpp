@@ -7,6 +7,7 @@
 #include "input/cursor.hpp"
 #include "input/seat.hpp"
 #include "lua/runtime.hpp"
+#include "scenefx/render/fx_renderer/fx_renderer.h"
 #include "wayland/wayland_headers.hpp"
 #include "wlr-output-power-management-unstable-v1-protocol.h"
 #include "wlr/backend/session.h"
@@ -99,7 +100,10 @@ void notify(const std::string& title,
 UwUCore::~UwUCore() { cleanup(); }
 
 bool UwUCore::init() {
-	signal(SIGCHLD, SIG_IGN);
+	struct sigaction sa{};
+	sa.sa_handler = SIG_DFL;
+	sa.sa_flags = SA_NOCLDWAIT;
+	sigaction(SIGCHLD, &sa, nullptr);
 	signal(SIGPIPE, SIG_IGN);
 	runtime_ = lua::Runtime::load(lua::config_path(), config_error_);
 	config_ = runtime_ ? runtime_->config : config::Config::defaults();
@@ -117,7 +121,7 @@ bool UwUCore::init() {
 		return false;
 	}
 
-	renderer_ = wlr_renderer_autocreate(backend_);
+	renderer_ = fx_renderer_create(backend_);
 	if(!renderer_) {
 		std::cerr << "[ERROR] Failed to create renderer" << std::endl;
 		return false;
@@ -237,6 +241,7 @@ bool UwUCore::init() {
 
 	shell_->hooks.map = [this](shell::Client* c) { seat_->focus(c); };
 	shell_->hooks.unmap = [this](shell::Client* c) {
+		seat_->cursor()->release(c);
 		if(seat_->focused() == c) seat_->refocus(c);
 	};
 	shell_->hooks.destroy = [this](shell::Client* c) { seat_->forget(c); };
@@ -530,24 +535,23 @@ void UwUCore::apply_config() {
 bool UwUCore::handle_keybind(uint32_t mods, xkb_keysym_t sym) {
 	mods &= config::kModMask;
 
-	std::cerr << "[KEY] mods=" << mods << " sym=" << sym << std::endl;
-
 	if(mods == (config::kCtrl | config::kAlt) && sym >= XKB_KEY_F1 &&
 	   sym <= XKB_KEY_F12) {
 		if(session_) wlr_session_change_vt(session_, sym - XKB_KEY_F1 + 1);
 		return true;
 	}
 
-	if(lock_->locked()) return false;
-
-	if(mods == (config::kAlt | config::kShift | config::kSuper) &&
-	   sym == XKB_KEY_Escape) {
-		wl_display_terminate(display_);
-		return true;
+	if(lock_->locked()) {
+		const config::Action* a = config_.binds.find(mods, sym);
+		if(!a || !a->locked) return false;
+		seat_->bind_repeats = a->repeating;
+		return actions_.run(*a, Ctx{});
 	}
 
 	const config::Action* a = config_.binds.find(mods, sym);
-	return a && actions_.run(*a, Ctx{seat_->focused()});
+	if(!a) return false;
+	seat_->bind_repeats = a->repeating;
+	return actions_.run(*a, Ctx{seat_->focused()});
 }
 
 void UwUCore::focus_step(int dir) {
@@ -594,7 +598,7 @@ void UwUCore::register_actions() {
 		seat_->refocus();
 	});
 	actions_.add("move_to_workspace", [this](const Action& a, const Ctx& c) {
-		if(a.n < 0 || !c.target) return;
+		if(a.n < 0 || !c.target || c.target->locked()) return;
 		const bool was_focused = c.target == seat_->focused();
 		shell_->move_to_workspace(c.target, static_cast<size_t>(a.n));
 		if(was_focused) seat_->refocus(c.target);
@@ -610,6 +614,25 @@ void UwUCore::register_actions() {
 		std::optional<shell::Client*> under;
 		if(c.from_pointer) under = c.target;
 		runtime_->call(a.n, under);
+	});
+	actions_.add("toggle_split", [this](const Action&, const Ctx& c) {
+		shell_->toggle_split(c.target);
+	});
+	actions_.add("ratio", [this](const Action& a, const Ctx& c) {
+		shell_->adjust_ratio(c.target, a.n / 100.0f);
+	});
+	actions_.add("scratchpad_toggle", [this](const Action& a, const Ctx&) {
+		if(auto* c = shell_->toggle_scratchpad(a.arg)) seat_->focus(c);
+		else seat_->refocus();
+	});
+	actions_.add("scratchpad_send", [this](const Action& a, const Ctx& c) {
+		if(!c.target) return;
+		const bool was_focused = c.target == seat_->focused();
+		shell_->send_to_scratchpad(c.target, a.arg);
+		if(was_focused && !c.target->visible()) seat_->refocus(c.target);
+	});
+	actions_.add("scratchpad_release", [this](const Action&, const Ctx& c) {
+		shell_->release_from_scratchpad(c.target);
 	});
 }
 

@@ -1,4 +1,5 @@
 #include "input/input.hpp"
+#include <wayland-server-core.h>
 #include <wayland-server-protocol.h>
 #include <wayland-util.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
@@ -29,14 +30,22 @@ std::unique_ptr<Keyboard> Keyboard::create(Seat* owner) {
 	wlr_keyboard* wlr_kb = &kb->wlr_group_->keyboard;
 	wlr_keyboard_set_keymap(wlr_kb, keymap);
 	wlr_keyboard_set_repeat_info(wlr_kb, 25, 600);
+
 	xkb_keymap_unref(keymap);
 	xkb_context_unref(ctx);
+
 	kb->key_.connect(&wlr_kb->events.key, handle_key);
 	kb->modifiers_.connect(&wlr_kb->events.modifiers, handle_modifiers);
+	kb->repeat_timer_ = wl_event_loop_add_timer(
+		wl_display_get_event_loop(owner->wlr()->display),
+		handle_repeat,
+		kb.get());
+	if(!kb->repeat_timer_) return nullptr;
 	return kb;
 }
 
 Keyboard::~Keyboard() {
+	if(repeat_timer_) wl_event_source_remove(repeat_timer_);
 	key_.disconnect();
 	modifiers_.disconnect();
 	if(wlr_group_) wlr_keyboard_group_destroy(wlr_group_);
@@ -94,15 +103,55 @@ void Keyboard::handle_key(wl_listener* listener, void* data) {
 	uint32_t mods = wlr_keyboard_get_modifiers(wlr_kb);
 
 	if(event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+		self->stop_repeat();
+		const uint32_t held = mods;
+		server->bind_repeats = false;
 		handled = server->handle_keybind(mods, sym);
+
+		if(!handled) {
+			const xkb_keysym_t typed = xkb_keysym_to_lower(
+				xkb_state_key_get_one_sym(wlr_kb->xkb_state, keycode));
+			if(typed != sym) {
+				sym = typed;
+				mods &= ~static_cast<uint32_t>(WLR_MODIFIER_SHIFT);
+				handled = server->handle_keybind(mods, sym);
+			}
+		}
 		if(handled) self->consumed_.insert(event->keycode);
-	} else if(self->consumed_.erase(event->keycode)) handled = true;
+		else self->consumed_.erase(event->keycode);
+
+		if(handled && server->bind_repeats && self->rate_ > 0) {
+			self->repeat_code_ = event->keycode;
+			self->repeat_held_ = held;
+			self->repeat_mods_ = mods;
+			self->repeat_sym_ = sym;
+			wl_event_source_timer_update(self->repeat_timer_, self->delay_);
+		}
+	} else {
+		if(event->keycode == self->repeat_code_) self->stop_repeat();
+		if(self->consumed_.erase(event->keycode)) handled = true;
+	}
 
 	if(!handled) {
 		wlr_seat_set_keyboard(server->wlr(), wlr_kb);
 		wlr_seat_keyboard_notify_key(
 			server->wlr(), event->time_msec, event->keycode, event->state);
 	}
+}
+
+int Keyboard::handle_repeat(void* data) {
+	auto* self = static_cast<Keyboard*>(data);
+	Seat* seat = self->owner_;
+	if(!self->repeat_code_) return 0;
+
+	seat->bind_repeats = false;
+	if(wlr_keyboard_get_modifiers(&self->wlr_group_->keyboard) ==
+		   self->repeat_held_ &&
+	   seat->handle_keybind(self->repeat_mods_, self->repeat_sym_) &&
+	   seat->bind_repeats)
+		wl_event_source_timer_update(self->repeat_timer_, 1000 / self->rate_);
+	else self->stop_repeat();
+	return 0;
 }
 
 void Keyboard::handle_modifiers(wl_listener* listener, void* data) {

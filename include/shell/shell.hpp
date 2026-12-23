@@ -11,6 +11,8 @@
 
 #include <functional>
 #include <memory>
+#include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -68,14 +70,20 @@ public:
 	void move_to_workspace(Client* c, size_t idx);
 	void show_workspace(Monitor& m, size_t idx);
 
+	Client* toggle_scratchpad(const std::string& name);
+	void send_to_scratchpad(Client* c, const std::string& name);
+	void release_from_scratchpad(Client* c);
+
 	Client* neighbor(Client* from, int dir) const;
 	Client* client_under(double x, double y) const;
 	Client* find_client(uint64_t id) const;
 	std::vector<Client*> clients() const;
 
 	void toggle_layout();
+	void toggle_split(Client* c);
 	void set_fullscreen(Client* c, bool on);
 	void set_floating(Client* c, bool on);
+	void adjust_ratio(Client* c, float delta);
 
 	void add_popup(wlr_xdg_popup* p);
 	void popup_destroyed(Popup* p);
@@ -108,6 +116,10 @@ private:
 	void insert(Client* c, Monitor& m, size_t idx, Client* target);
 	void detach(Client* c);
 
+	bool pad_shown(const std::string& name, const Monitor& m) const;
+	void show_pad_client(Client* c, Monitor& m);
+	void hide_client(Client* c);
+
 	static void handle_request_activate(wl_listener* listener, void* data);
 	static void handle_workspace_commit(wl_listener* listener, void* data);
 
@@ -128,6 +140,8 @@ private:
 	std::vector<std::unique_ptr<Client>> clients_;
 	std::vector<std::unique_ptr<LayerSurface>> layer_surfaces_;
 	std::vector<std::unique_ptr<Monitor>> monitors_;
+
+	std::unordered_set<std::string> wanted_;
 
 	Listener new_toplevel_;
 	Listener new_popup_;

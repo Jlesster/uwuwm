@@ -9,7 +9,8 @@ compile:
 	meson compile -C builddir
 
 setup: clean
-	meson setup builddir
+	meson setup builddir -Dbuildtype=debugoptimized \
+	-Db_lto=true --prefix=/usr
 
 test: compile
 	WLR_NO_HARDWARE_CURSORS=1 WLR_BACKENDS=wayland ./builddir/uwuwm
