@@ -25,122 +25,29 @@ sources = [
 ]
 includes = [include_directories('include/')]
 
-# Meson tries each name in order until one resolves — covers the
-# CachyOS/AUR-style wlroots0.N packages as well as Arch official's bare
-# `wlroots`. Add/reorder entries to match what `pkg-config --list-all |
-# grep wlroots` actually shows on your system.
-wlroots = dependency(
-  ['wlroots-0.21', 'wlroots-0.20', 'wlroots0.21', 'wlroots0.20', 'wlroots'],
+scenefx_proj = subproject(
+  'scenefx',
+  default_options: [
+    'default_library=static',
+    'examples=false',
+    'werror=false',
+  ],
 )
+scenefx = scenefx_proj.get_variable('scenefx')
+
+wlroots = dependency(['wlroots-0.20', 'wlroots0.20'])
 wayland_server = dependency('wayland-server')
 xkbcommon = dependency('xkbcommon')
-
-# --- C++ compatibility shim for two wlroots headers ----------------------
-# wlr/render/color.h and wlr/types/wlr_scene.h declare a few functions
-# using C99's "static array size" parameter syntax, e.g.:
-#   struct wlr_color_transform *wlr_color_transform_init_matrix(
-#       const float matrix[static 9]);
-# That syntax never parses in C++, any standard — it's not an extern "C"
-# or compiler-flag issue. `static` there is purely an optional hint with
-# no effect on the resulting pointer type or ABI, so we generate
-# byte-identical copies with `static ` stripped from the array brackets
-# and put that directory ahead of the real wlroots include path.
-
-# CONFIRM this is still needed against your installed wlroots version
-# before trusting it — this was true for one specific checkout, not a
-# permanent wlroots property. If wlroots has since fixed this upstream,
-# delete this whole section and just use `wlroots` directly below.
-# `dep.get_variable(pkgconfig: 'includedir')` is a trap here: it returns
-# the package's generic autoconf-style `includedir` variable (usually
-# just /usr/include), which is NOT the same as the versioned path
-# (/usr/include/wlroots-0.20/...) that only shows up inside the
-# package's `Cflags:` line. Query the real `-I` flags directly instead.
-wlroots_pcnames = [
-  'wlroots-0.21',
-  'wlroots-0.20',
-  'wlroots0.21',
-  'wlroots0.20',
-  'wlroots',
-]
-wlroots_pcname = ''
-foreach name : wlroots_pcnames
-  if wlroots_pcname == '' and run_command(
-    'pkg-config',
-    '--exists', name,
-    check: false,
-  ).returncode() == 0
-    wlroots_pcname = name
-  endif
-endforeach
-if wlroots_pcname == ''
-  error(
-    'could not determine the wlroots pkg-config name for the header-compat shim',
-  )
-endif
-
-incflags = run_command(
-  'pkg-config',
-  '--cflags-only-I', wlroots_pcname,
-  check: true,
-).stdout().strip().split(
-  ' ',
-)
-wlroots_incdirs = []
-foreach flag : incflags
-  if flag != '' and flag.startswith('-I')
-    wlroots_incdirs += flag.substring(2)
-  endif
-endforeach
-
-compat_dir = meson.current_build_dir() / 'wlroots-cxx-compat'
-compat_relpaths = ['wlr/render/color.h', 'scenefx/types/wlr_scene.h']
-
-run_command('mkdir', '-p', compat_dir / 'wlr/render', check: true)
-run_command('mkdir', '-p', compat_dir / 'scenefx/types', check: true)
-
-foreach flag : run_command('pkg-config', '--cflags-only-I', 'scenefx-0.5', check: true).stdout().strip().split(' ')
-  if flag.startswith('-I')
-    wlroots_incdirs += flag.substring(2)
-  endif
-endforeach
-
-foreach relpath : compat_relpaths
-  src = ''
-  foreach incdir : wlroots_incdirs
-    candidate = incdir / relpath
-    if src == '' and run_command('test', '-f', candidate, check: false).returncode() == 0
-      src = candidate
-    endif
-  endforeach
-  if src == ''
-    error(
-      'could not locate @0@ under any of @1@ — check pkg-config --cflags @2@'.format(
-        relpath,
-        wlroots_incdirs,
-        wlroots_pcname,
-      ),
-    )
-  endif
-  dst = compat_dir / relpath
-  run_command(
-    'sh',
-    '-c', 'sed -E \'s/\[static ([0-9]+)\]/[\\1]/g\' "$1" > "$2"',
-    'sed-compat',
-    src,
-    dst,
-    check: true,
-  )
-endforeach
-
 wayland_scanner = find_program('wayland-scanner')
 wl_protocols = dependency('wayland-protocols')
 lua = dependency(['lua5.4', 'lua-5.4', 'lua54', 'lua'], version: '>=5.4')
-scenefx = dependency('scenefx-0.5')
 
-foreach flag : run_command('pkg-config', '--cflags-only-I', 'scenefx-0.5', check: true).stdout().strip().split(' ')
-  if flag.startswith('-I')
-    wlroots_incdirs += flag.substring(2)
-  endif
+# C++ can't parse C99 `[static N]`, so shadow these headers with stripped copies
+compat_dir = meson.current_build_dir() / 'wlroots-cxx-compat'
+cflags = run_command('pkg-config', '--cflags-only-I', wlroots.name(), check: true).stdout().strip()
+shim = 'for f in $2; do s=${f#-I}/$1; [ -f "$s" ] || continue; mkdir -p "$(dirname "$3")"; sed "s/\\[static /[/g" "$s" > "$3"; exit; done; exit 1'
+foreach h : ['wlr/render/color.h']
+  run_command('sh', '-c', shim, 'shim', h, cflags, compat_dir / h, check: true)
 endforeach
 
 layer_shell_h = custom_target(
