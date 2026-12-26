@@ -63,8 +63,8 @@ float corner_alpha(vec2 size, vec2 position, bool is_cutout,
 void main() {
 #if EFFECTS
 	float quad_corner_alpha = corner_alpha(
-		size - 0.5,
-		position + 0.25,
+		size - 1.0,
+		position + 0.5,
 		false,
 		radius_top_left,
 		radius_top_right,

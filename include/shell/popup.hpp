@@ -14,14 +14,6 @@ class Popup {
 public:
 	static std::unique_ptr<Popup> create(Shell* owner, wlr_xdg_popup* popup);
 
-	~Popup() = default;
-	Popup(const Popup&) = delete;
-	Popup& operator=(const Popup&) = delete;
-
-	static void handle_commit(wl_listener* listener, void* data);
-	static void handle_destroy(wl_listener* listener, void* data);
-	static void handle_reposition(wl_listener* listener, void* data);
-
 private:
 	Popup(Shell* owner, wlr_xdg_popup* popup) : owner_(owner), popup_(popup) {}
 

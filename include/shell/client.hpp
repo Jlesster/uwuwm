@@ -2,6 +2,7 @@
 
 #include "config/config.hpp"
 #include "shell/rect.hpp"
+#include "shell/task_handle.hpp"
 #include "wayland/listener.hpp"
 #include "wayland/wayland_headers.hpp"
 #include "wlr/types/wlr_xdg_decoration_v1.h"
@@ -18,6 +19,15 @@ namespace uwuwm::shell {
 class Monitor;
 class Shell;
 
+template <class H> Rect clamp_hints(Rect r, const H& s, int b2) {
+	auto hint = [b2](int v) { return std::min(v, 1 << 16) + b2; };
+	if(s.min_width > 0) r.w = std::max(r.w, hint(s.min_width));
+	if(s.min_height > 0) r.h = std::max(r.h, hint(s.min_height));
+	if(s.max_width > 0) r.w = std::min(r.w, hint(s.max_width));
+	if(s.max_height > 0) r.h = std::min(r.h, hint(s.max_height));
+	return r;
+}
+
 class Client {
 public:
 	virtual ~Client() {
@@ -28,6 +38,9 @@ public:
 
 	wlr_ext_foreign_toplevel_handle_v1* toplevel_handle = nullptr;
 	wlr_ext_image_capture_source_v1* capture_source = nullptr;
+	wlr_scene_tree* capture_tree = nullptr;
+	wlr_scene* capture_scene = nullptr;
+	std::unique_ptr<TaskHandle> task;
 
 	virtual wlr_surface* surface() const = 0;
 	virtual const char* title() const = 0;
@@ -38,8 +51,12 @@ public:
 	virtual bool wants_float() const = 0;
 	virtual wlr_box preferred_size() const = 0;
 	virtual void refresh_configure() = 0;
-	virtual void send_suspended(bool) {};
 	virtual void refresh_decoration() {}
+	virtual bool ready() const { return true; }
+
+	virtual wlr_scene_tree* create_capture_tree(wlr_scene_tree* parent) {
+		return wlr_scene_subsurface_tree_create(parent, surface());
+	}
 
 	wlr_scene_tree* tree() const { return tree_; }
 	bool mapped() const { return mapped_; }
@@ -57,6 +74,7 @@ public:
 	void set_pad(std::string name) { pad_ = std::move(name); }
 	bool locked() const { return locked_; }
 	void set_locked(bool on) { locked_ = on; }
+	bool held() const { return held_; }
 
 	Rect fit(Rect r) const {
 		r = constrain(r);
@@ -68,30 +86,19 @@ public:
 		return r;
 	}
 
+	bool active() const { return active_; }
+
 	void activate(bool on) {
 		active_ = on;
 		send_activated(on);
 		set_border_color(on);
+		if(on && !floating_) raise();
+		if(task) wlr_foreign_toplevel_handle_v1_set_activated(task->handle, on);
 	}
 
-	void set_geometry(Rect r, bool animate = true) {
-		settle();
-		if(fullscreen_) return;
-		if(maximized_ && max_area_.w > 0) r = max_area_;
-		else if(floating_) r = fit(r);
-		box_ = r;
-		const int b = border_width();
-		const int w = std::max(1, r.w - 2 * b);
-		const int h = std::max(1, r.h - 2 * b);
-		const Rect from = drawn();
-		inner_w_ = w;
-		inner_h_ = h;
-		configure(r.x + b, r.y + b, w, h);
-		paint();
-		if(animate) start_animation(from, {r.x + b, r.y + b, w, h});
-		else anim_.active = false;
-	}
+	void release();
 
+	void set_geometry(Rect r, bool animate = true);
 	void set_fullscreen_geometry(const Rect& r) {
 		settle();
 		const Rect from = drawn();
@@ -99,13 +106,14 @@ public:
 		inner_w_ = r.w;
 		inner_h_ = r.h;
 		configure(r.x, r.y, r.w, r.h);
-		update_clip();
+		paint();
 		start_animation(from, r);
 	}
 
 	bool leaving() const { return leaving_; }
 	bool visible() const { return mapped_ && tree_->node.enabled && !leaving_; }
 	void set_visible(bool on) {
+		release();
 		settle();
 		wlr_scene_node_set_enabled(&tree_->node, on);
 	}
@@ -118,13 +126,16 @@ public:
 	}
 
 	Monitor* monitor() const { return monitor_; }
-	void set_monitor(Monitor* m) { monitor_ = m; }
+	void set_monitor(Monitor* m);
 
 	bool fullscreen() const { return fullscreen_; }
 	void set_fullscreen(bool on) {
+		held_ = false;
 		fullscreen_ = on;
 		send_fullscreen(on);
 		if(border_) wlr_scene_node_set_enabled(&border_->node, !on);
+		if(task)
+			wlr_foreign_toplevel_handle_v1_set_fullscreen(task->handle, on);
 	}
 
 	bool floating() const { return floating_; }
@@ -146,6 +157,7 @@ public:
 		}
 		maximized_ = on;
 		send_maximized(on);
+		if(task) wlr_foreign_toplevel_handle_v1_set_maximized(task->handle, on);
 	}
 
 	const Rect& box() const { return box_; }
@@ -153,6 +165,7 @@ public:
 	void save_float_box() { float_box_ = box_; }
 	int border_width() const { return bare_ ? 0 : border_width_; }
 	void move_to(int x, int y) {
+		release();
 		finish_animation();
 		box_.x = x;
 		box_.y = y;
@@ -167,6 +180,14 @@ public:
 		std::copy_n(cfg.border_unfocused, 4, border_unfocused_);
 		set_border_color(active_);
 		if(mapped_ && !fullscreen_) set_geometry(box_);
+	}
+
+	void drag_x(int dx, const Rect& full);
+	void glide(int dx, bool leave, const Rect& full);
+	Rect home_rect(const Rect& full) const {
+		if(fullscreen_) return full;
+		const int b = border_width();
+		return {box_.x + b, box_.y + b, inner_w_, inner_h_};
 	}
 
 	void set_bare(bool on) { bare_ = on; }
@@ -185,9 +206,14 @@ public:
 		show(anim_.to);
 	}
 	void reset_animation() {
+		held_ = false;
 		anim_.active = false;
 		leaving_ = false;
 		inner_w_ = inner_h_ = 0;
+	}
+
+	void repaint() {
+		if(mapped_ && tree_->node.enabled) paint();
 	}
 
 protected:
@@ -199,11 +225,13 @@ protected:
 	virtual void send_maximized(bool on) = 0;
 	virtual void send_tiled(bool tiled) = 0;
 	virtual wlr_box clip_box() const = 0;
+	virtual wlr_box committed_size() const = 0;
 	virtual void sync_position(int, int) {}
+	virtual void request_size(int, int) {}
+	void apply(const Rect& r, bool animate);
 
 	bool init_tree(wlr_scene_tree* parent);
 	void init_borders();
-	void update_clip();
 	void paint();
 
 	struct Anim {
@@ -231,7 +259,7 @@ protected:
 		wlr_scene_node_set_position(&tree_->node, r.x, r.y);
 		inner_w_ = r.w;
 		inner_h_ = r.h;
-		update_clip();
+		paint();
 	}
 
 	void start_animation(Rect from, const Rect& to);
@@ -253,10 +281,12 @@ protected:
 	bool floating_ = false;
 	bool active_ = false;
 	bool sticky_ = false;
-	bool focusable_ = false;
+	bool focusable_ = true;
 	bool locked_ = false;
 	bool leaving_ = false;
 	bool lifted_ = false;
+	bool next_animate_ = false;
+	bool held_ = false;
 
 	size_t ws_ = 0;
 	float border_focused_[4] = {};
@@ -272,12 +302,19 @@ protected:
 	Rect float_box_{};
 	Rect max_area_{};
 	Rect restore_box_{};
+	Rect next_{};
 };
 
 class XdgClient : public Client {
 public:
 	static std::unique_ptr<Client>
 	create(Shell* owner, wlr_xdg_toplevel* toplevel, wlr_scene_tree* parent);
+
+	void set_dialog() { dialog_ = true; }
+
+	wlr_scene_tree* create_capture_tree(wlr_scene_tree* parent) override {
+		return wlr_scene_xdg_surface_create(parent, toplevel_->base);
+	}
 
 	wlr_surface* surface() const override { return toplevel_->base->surface; }
 	const char* title() const override {
@@ -288,14 +325,7 @@ public:
 	}
 	void close() override { wlr_xdg_toplevel_send_close(toplevel_); }
 	Rect constrain(Rect r) const override {
-		const auto& s = toplevel_->current;
-		const int b2 = 2 * border_width_;
-		auto hint = [b2](int v) { return std::min(v, 1 << 16) + b2; };
-		if(s.min_width > 0) r.w = std::max(r.w, hint(s.min_width));
-		if(s.min_height > 0) r.h = std::max(r.h, hint(s.min_height));
-		if(s.max_width > 0) r.w = std::min(r.w, hint(s.max_width));
-		if(s.max_height > 0) r.h = std::min(r.h, hint(s.max_height));
-		return r;
+		return clamp_hints(r, toplevel_->current, 2 * border_width_);
 	}
 	bool wants_fullscreen() const override {
 		return toplevel_->requested.fullscreen;
@@ -305,7 +335,7 @@ public:
 		const bool fixed = s.min_width > 0 && s.min_height > 0 &&
 						   s.min_width == s.max_width &&
 						   s.min_height == s.max_height;
-		return toplevel_->parent || fixed;
+		return dialog_ || toplevel_->parent || fixed;
 	}
 	wlr_box preferred_size() const override {
 		return toplevel_->base->geometry;
@@ -315,34 +345,24 @@ public:
 			wlr_xdg_surface_schedule_configure(toplevel_->base);
 	}
 
-	void send_suspended(bool on) override {
-		if(toplevel_->base->initialized &&
-		   wl_resource_get_version(toplevel_->resource) >= 6)
-			wlr_xdg_toplevel_set_suspended(toplevel_, on);
-	}
-
 	void refresh_decoration() override { apply_decoration_mode(); }
 
 	void set_decoration(wlr_xdg_toplevel_decoration_v1* deco);
 
-	static void handle_map(wl_listener* listener, void* data);
-	static void handle_unmap(wl_listener* listener, void* data);
-	static void handle_commit(wl_listener* listener, void* data);
-	static void handle_destroy(wl_listener* listener, void* data);
-	static void handle_request_maximize(wl_listener* listener, void* data);
-	static void handle_request_fullscreen(wl_listener* listener, void* data);
-	static void handle_request_move(wl_listener* listener, void* data);
-	static void handle_request_resize(wl_listener* listener, void* data);
-	static void handle_request_minimize(wl_listener* listener, void* data);
-	static void handle_retitle_title(wl_listener* listener, void* data);
-	static void handle_retitle_app(wl_listener* listener, void* data);
-
 protected:
 	void configure(int x, int y, int w, int h) override {
 		wlr_scene_node_set_position(&tree_->node, x, y);
-		if(toplevel_->scheduled.width != w || toplevel_->scheduled.height != h)
-			wlr_xdg_toplevel_set_size(toplevel_, w, h);
+		request_size(w, h);
 	}
+	void request_size(int w, int h) override {
+		if(toplevel_->scheduled.width != w || toplevel_->scheduled.height != h)
+			size_serial_ = wlr_xdg_toplevel_set_size(toplevel_, w, h);
+	}
+	bool ready() const override {
+		const uint32_t acked = toplevel_->base->current.configure_serial;
+		return static_cast<int32_t>(acked - size_serial_) >= 0;
+	}
+
 	void send_activated(bool on) override {
 		wlr_xdg_toplevel_set_activated(toplevel_, on);
 	}
@@ -354,16 +374,18 @@ protected:
 		if(toplevel_->base->initialized)
 			wlr_xdg_toplevel_set_maximized(toplevel_, on);
 	}
-	void send_tiled(bool tiled) override {
+	void send_tiled(bool) override {
 		if(toplevel_->base->initialized)
 			wlr_xdg_toplevel_set_tiled(toplevel_,
-									   tiled ? (WLR_EDGE_TOP | WLR_EDGE_BOTTOM |
-												WLR_EDGE_LEFT | WLR_EDGE_RIGHT)
-											 : 0);
+									   WLR_EDGE_TOP | WLR_EDGE_BOTTOM |
+										   WLR_EDGE_LEFT | WLR_EDGE_RIGHT);
 	}
 	wlr_box clip_box() const override {
 		const wlr_box& geo = toplevel_->base->geometry;
 		return {geo.x, geo.y, inner_w_, inner_h_};
+	}
+	wlr_box committed_size() const override {
+		return toplevel_->base->geometry;
 	}
 
 private:
@@ -371,8 +393,13 @@ private:
 		: Client(owner), toplevel_(toplevel) {}
 
 	void apply_decoration_mode();
-	static void handle_decoration_mode(wl_listener* listener, void* data);
-	static void handle_decoration_destroy(wl_listener* listener, void* data);
+	void handle_map();
+	void handle_unmap();
+	void handle_commit();
+
+	bool dialog_ = false;
+
+	uint32_t size_serial_ = 0;
 
 	wlr_xdg_toplevel* toplevel_ = nullptr;
 	wlr_xdg_toplevel_decoration_v1* decoration_ = nullptr;

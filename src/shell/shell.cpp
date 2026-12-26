@@ -1,4 +1,5 @@
 #include "shell/shell.hpp"
+#include <sys/stat.h>
 #include <wayland-protocols/ext-workspace-v1-enum.h>
 #include <wayland-server-core.h>
 #include <wayland-util.h>
@@ -15,6 +16,7 @@
 #include <vector>
 #include "config/config.hpp"
 #include "core/spawn.hpp"
+#include "input/seat.hpp"
 #include "shell/client.hpp"
 #include "shell/layer_surface.hpp"
 #include "shell/layout.hpp"
@@ -69,37 +71,49 @@ std::unique_ptr<Shell> Shell::create(wl_display* display,
 	s->workspace_manager_ = wlr_ext_workspace_manager_v1_create(display, 1);
 	if(!s->workspace_manager_) return nullptr;
 
-	s->new_toplevel_.connect(&s->xdg_shell_->events.new_toplevel,
-							 handle_new_toplevel);
-	s->new_popup_.connect(&s->xdg_shell_->events.new_popup, handle_new_popup);
+	s->resize_timer_ = wl_event_loop_add_timer(
+		wl_display_get_event_loop(display), handle_resize_timeout, s.get());
+	if(!s->resize_timer_) return nullptr;
+
+	s->ipc_ =
+		std::make_unique<Ipc>(wl_display_get_event_loop(display),
+							  [self = s.get()] { return self->ipc_state(); });
+
+	auto* self = s.get();
+	s->new_toplevel_.connect(
+		&s->xdg_shell_->events.new_toplevel, self, &Shell::handle_new_toplevel);
+	s->new_popup_.connect(&s->xdg_shell_->events.new_popup, [self](void* d) {
+		auto* popup = static_cast<wlr_xdg_popup*>(d);
+		if(popup->parent) self->add_popup(popup);
+	});
 	s->new_layer_surface_.connect(&s->layer_shell_->events.new_surface,
-								  handle_new_layer_surface);
+								  self,
+								  &Shell::handle_new_layer_surface);
 	s->new_decoration_.connect(&deco_mgr->events.new_toplevel_decoration,
-							   handle_new_decoration);
+							   self,
+							   &Shell::handle_new_decoration);
 	s->request_activate_.connect(&activation->events.request_activate,
-								 handle_request_activate);
+								 self,
+								 &Shell::handle_request_activate);
 	s->workspace_commit_.connect(&s->workspace_manager_->events.commit,
-								 handle_workspace_commit);
+								 self,
+								 &Shell::handle_workspace_commit);
+
+	auto* dialogs = wlr_xdg_wm_dialog_v1_create(display, 1);
+	if(!dialogs) return nullptr;
+	s->new_dialog_.connect(
+		&dialogs->events.new_dialog, self, &Shell::handle_new_dialog);
+
 	return s;
 }
 
-void Shell::handle_new_toplevel(wl_listener* listener, void* data) {
-	Shell* self = wl_container_of(listener, self, new_toplevel_);
-	auto* toplevel = static_cast<wlr_xdg_toplevel*>(data);
-
-	auto c = XdgClient::create(self, toplevel, self->windows_layer_);
+void Shell::handle_new_toplevel(wlr_xdg_toplevel* toplevel) {
+	auto c = XdgClient::create(this, toplevel, windows_layer_);
 	if(!c) {
 		std::cerr << "[ERROR] Failed to create client" << std::endl;
 		return;
 	}
-	self->clients_.push_back(std::move(c));
-}
-
-void Shell::handle_new_popup(wl_listener* listener, void* data) {
-	Shell* self = wl_container_of(listener, self, new_popup_);
-	auto* popup = static_cast<wlr_xdg_popup*>(data);
-
-	if(popup->parent) self->add_popup(popup);
+	clients_.push_back(std::move(c));
 }
 
 void Shell::add_popup(wlr_xdg_popup* popup) {
@@ -112,33 +126,36 @@ void Shell::add_popup(wlr_xdg_popup* popup) {
 	popups_.push_back(std::move(p));
 }
 
-void Shell::handle_new_layer_surface(wl_listener* listener, void* data) {
-	Shell* self = wl_container_of(listener, self, new_layer_surface_);
-	auto* surface = static_cast<wlr_layer_surface_v1*>(data);
-
-	if(!surface->output && self->hooks.default_output)
-		surface->output = self->hooks.default_output();
+void Shell::handle_new_layer_surface(wlr_layer_surface_v1* surface) {
+	if(!surface->output && hooks.default_output)
+		surface->output = hooks.default_output();
 
 	std::unique_ptr<LayerSurface> l;
-	if(surface->output) l = LayerSurface::create(self, surface);
+	if(surface->output) l = LayerSurface::create(this, surface);
 	if(!l) {
 		wlr_layer_surface_v1_destroy(surface);
 		return;
 	}
-	self->layer_surfaces_.push_back(std::move(l));
+	layer_surfaces_.push_back(std::move(l));
 }
 
-void Shell::handle_new_decoration(wl_listener*, void* data) {
-	auto* deco = static_cast<wlr_xdg_toplevel_decoration_v1*>(data);
+void Shell::handle_new_decoration(wlr_xdg_toplevel_decoration_v1* deco) {
 	auto* tree = static_cast<wlr_scene_tree*>(deco->toplevel->base->data);
 	if(!tree || !tree->node.data) return;
 	auto* client = static_cast<Client*>(tree->node.data);
 	static_cast<XdgClient*>(client)->set_decoration(deco);
 }
 
-void Shell::handle_request_activate(wl_listener* listener, void* data) {
-	Shell* self = wl_container_of(listener, self, request_activate_);
-	auto* ev = static_cast<wlr_xdg_activation_v1_request_activate_event*>(data);
+void Shell::handle_new_dialog(wlr_xdg_dialog_v1* dialog) {
+	auto* tree = static_cast<wlr_scene_tree*>(dialog->xdg_toplevel->base->data);
+	if(!tree || !tree->node.data) return;
+
+	auto* client = static_cast<Client*>(tree->node.data);
+	static_cast<XdgClient*>(client)->set_dialog();
+}
+
+void Shell::handle_request_activate(
+	wlr_xdg_activation_v1_request_activate_event* ev) {
 	if(!ev->token->seat) return;
 
 	auto* toplevel = wlr_xdg_toplevel_try_from_wlr_surface(ev->surface);
@@ -147,39 +164,54 @@ void Shell::handle_request_activate(wl_listener* listener, void* data) {
 	if(!tree || !tree->node.data) return;
 
 	auto* c = static_cast<Client*>(tree->node.data);
-	if(c->mapped() && self->hooks.activate) self->hooks.activate(c);
+	if(c->mapped() && hooks.activate) hooks.activate(c);
 }
 
-void Shell::handle_workspace_commit(wl_listener* listener, void* data) {
-	Shell* self = wl_container_of(listener, self, workspace_commit_);
-	auto* ev = static_cast<wlr_ext_workspace_v1_commit_event*>(data);
-
+void Shell::handle_workspace_commit(wlr_ext_workspace_v1_commit_event* ev) {
 	wlr_ext_workspace_v1_request* req;
 	wl_list_for_each(req, ev->requests, link) {
 		if(req->type != WLR_EXT_WORKSPACE_V1_REQUEST_ACTIVATE) continue;
 		auto* target = req->activate.workspace;
 		if(!target) continue;
 
-		for(auto& m : self->monitors_)
+		for(auto& m : monitors_)
 			for(size_t i = 0; i < m->workspaces.size(); ++i)
-				if(m->workspaces[i].handle == target &&
-				   self->hooks.active_workspace)
-					self->hooks.active_workspace(*m, i);
+				if(m->workspaces[i].handle == target && hooks.active_workspace)
+					hooks.active_workspace(*m, i);
 	}
 }
 
-Monitor* Shell::monitor_at(double x, double y) const {
-	for(const auto& m : monitors_) {
-		const Rect& r = m->full;
-		if(x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
-			return m.get();
+int Shell::handle_resize_timeout(void* data) {
+	static_cast<Shell*>(data)->commit_resizes(true);
+	return 0;
+}
+
+void Shell::hold_resize(Client* c) {
+	if(!resize_armed_) {
+		resize_armed_ = true;
+		wl_event_source_timer_update(resize_timer_, 150);
 	}
+	wlr_output_schedule_frame(c->monitor()->output);
+}
+
+void Shell::commit_resizes(bool force) {
+	if(!resize_armed_) return;
+	if(!force)
+		for(const auto& c : clients_)
+			if(c->held() && !c->ready()) return;
+	resize_armed_ = false;
+	wl_event_source_timer_update(resize_timer_, 0);
+	for(auto& c : clients_) c->release();
+}
+
+Monitor* Shell::monitor_at(double x, double y) const {
+	for(const auto& m : monitors_)
+		if(m->full.contains(x, y)) return m.get();
 	return monitors_.empty() ? nullptr : monitors_.front().get();
 }
 
 Monitor* Shell::active_monitor() const {
-	if(!hooks.cursor_pos) return monitor_at(0, 0);
-	const auto [x, y] = hooks.cursor_pos();
+	const auto [x, y] = seat_->cursor_pos();
 	return monitor_at(x, y);
 }
 
@@ -250,13 +282,9 @@ bool Shell::pad_shown(const std::string& name, const Monitor& m) const {
 }
 
 void Shell::show_pad_client(Client* c, Monitor& m) {
-	for(Client* o : m.ws().all())
-		if(o != c && o->fullscreen()) set_fullscreen(o, false);
-
 	detach(c);
 	c->set_floating(true);
 	insert(c, m, m.current, nullptr);
-	wlr_scene_node_reparent(&c->tree()->node, layer_for(c));
 
 	const config::Scratchpad p = cfg_->scratchpad(c->pad());
 	const int b2 = 2 * c->border_width();
@@ -289,10 +317,31 @@ void Shell::hide_client(Client* c, bool animate) {
 	arrange(m);
 }
 
+std::string Shell::ipc_state() const {
+	std::string out = "{\"monitors\":[";
+	for(const auto& m : monitors_) {
+		if(out.back() != '[') out += ',';
+		out += "{\"name\":\"" + std::string(m->output->name) +
+			   "\",\"active\":" + std::to_string(m->current) +
+			   ",\"workspaces\":[";
+		for(const Workspace& ws : m->workspaces) {
+			if(out.back() != '[') out += ',';
+			out += std::to_string(ws.clients.size() + ws.floating.size());
+		}
+		out += "]}";
+	}
+	return out + "]}";
+}
+
 bool Shell::tick_animations() {
+	commit_resizes(false);
 	const auto now = std::chrono::steady_clock::now();
 	bool busy = false;
-	for(auto& c : clients_) busy |= c->tick_animation(now);
+	for(auto& c : clients_) {
+		busy |= c->tick_animation(now);
+		c->repaint();
+	}
+	for(auto& l : layer_surfaces_) busy |= l->tick(now, *cfg_);
 	return busy;
 }
 
@@ -331,13 +380,24 @@ void Shell::send_to_scratchpad(Client* c, const std::string& name) {
 void Shell::release_from_scratchpad(Client* c) {
 	if(!c || c->locked() || c->pad().empty()) return;
 	c->set_pad("");
-	if(c->monitor()) return;
+	if(Monitor* cur = c->monitor()) {
+		wlr_scene_node_reparent(&c->tree()->node, layer_for(c));
+		arrange(*cur);
+		return;
+	}
 	if(Monitor* m = active_monitor()) {
 		insert(c, *m, m->current, nullptr);
-		wlr_scene_node_reparent(&c->tree()->node, layer_for(c));
 		c->raise();
 		arrange(*m);
 	}
+}
+
+Client* Shell::fullscreen_on(wlr_output* output) const {
+	Monitor* m = monitor_for(output);
+	if(!m) return nullptr;
+	for(Client* c : m->ws().all())
+		if(c->fullscreen() && c->visible()) return c;
+	return nullptr;
 }
 
 void Shell::client_mapped(Client* c) {
@@ -351,16 +411,18 @@ void Shell::client_mapped(Client* c) {
 	}
 
 	Workspace& ws = m->ws();
+	const config::ClientRule r = cfg_->rule_for(c->app_id(), c->title());
+	const bool is_pad = !r.scratchpad.value_or("").empty();
 
-	for(Client* o : ws.all()) set_maximized(o, false);
+	if(!is_pad)
+		for(Client* o : ws.all()) set_maximized(o, false);
 
 	Client* target = insertion_target(ws, c);
-	const std::vector<Client*> snapshot = ws.all();
 
-	for(Client* o : snapshot)
-		if(o->fullscreen()) set_fullscreen(o, false);
+	if(!is_pad)
+		for(Client* o : ws.all())
+			if(o->fullscreen()) set_fullscreen(o, false);
 
-	const config::ClientRule r = cfg_->rule_for(c->app_id(), c->title());
 	c->set_focusable(r.focusable.value_or(true));
 	c->set_sticky(r.sticky.value_or(false));
 	c->set_aspect(0);
@@ -373,7 +435,7 @@ void Shell::client_mapped(Client* c) {
 		c->set_visible(false);
 		if(show) {
 			show_pad_client(c, *m);
-			if(hooks.map) hooks.map(c);
+			seat_->focus(c);
 		}
 		if(hooks.opened) hooks.opened(c);
 		return;
@@ -388,7 +450,7 @@ void Shell::client_mapped(Client* c) {
 	}
 	if(c->wants_fullscreen()) set_fullscreen(c, true);
 	arrange(*m);
-	if(hooks.map) hooks.map(c);
+	seat_->focus(c);
 	if(hooks.opened) hooks.opened(c);
 }
 
@@ -406,7 +468,7 @@ void Shell::client_unmapped(Client* c) {
 void Shell::client_destroyed(Client* c) {
 	std::cerr << "[INFO] destroy client" << std::endl;
 	detach(c);
-	if(hooks.destroy) hooks.destroy(c);
+	seat_->forget(c);
 	std::erase_if(clients_, [c](const std::unique_ptr<Client>& p) {
 		return p.get() == c;
 	});
@@ -417,22 +479,23 @@ Client* Shell::client_under(double x, double y) const {
 	if(!m) return nullptr;
 	const Workspace& ws = m->ws();
 
+	for(auto it = ws.floating.rbegin(); it != ws.floating.rend(); ++it) {
+		if(!(*it)->pad().empty() && (*it)->visible() &&
+		   (*it)->box().contains(x, y))
+			return *it;
+	}
+
 	for(Client* c : ws.all())
 		if(c->fullscreen() && c->visible()) return c;
 
-	auto contains = [&](const Client* c) {
-		const Rect& b = c->box();
-		return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h;
-	};
-
 	for(auto it = ws.floating.rbegin(); it != ws.floating.rend(); ++it)
-		if((*it)->visible() && contains(*it)) return *it;
+		if((*it)->visible() && (*it)->box().contains(x, y)) return *it;
 
 	for(Client* c : ws.clients)
-		if(c->maximized() && c->visible() && contains(c)) return c;
+		if(c->maximized() && c->visible() && c->box().contains(x, y)) return c;
 
 	for(Client* c : ws.clients)
-		if(c->visible() && contains(c)) return c;
+		if(c->visible() && c->box().contains(x, y)) return c;
 
 	return nullptr;
 }
@@ -473,10 +536,17 @@ round_corners(const Workspace& ws, std::array<int, 4> radius, bool joined) {
 }
 
 void Shell::arrange() {
-	for(auto& m : monitors_) arrange(*m);
+	for(const auto& mon : monitors_) {
+		arrange(*mon);
+		for(Workspace& ws : mon->workspaces)
+			wlr_ext_workspace_handle_v1_set_hidden(
+				ws.handle,
+				ws.clients.empty() && ws.floating.empty() && &ws != &mon->ws());
+	}
 }
 
 void Shell::arrange(Monitor& m) {
+	if(ipc_) ipc_->schedule();
 	if(m.usable.w <= 0 || m.usable.h <= 0) return;
 	Workspace& ws = m.ws();
 
@@ -492,7 +562,9 @@ void Shell::arrange(Monitor& m) {
 	for(Client* c : ws.all()) c->set_max_area(max_area);
 
 	for(Client* c : ws.clients) c->set_bare(lone);
-	ws.layout->set_gaps(lone || joined ? 0 : cfg_->gap,
+	ws.layout->set_gaps(lone	 ? 0
+						: joined ? -cfg_->border_width
+								 : cfg_->gap,
 						lone ? 0 : cfg_->outer_gap);
 	ws.layout->arrange(ws, m.usable);
 	round_corners(ws, lone ? std::array<int, 4>{} : cfg_->rounding, joined);
@@ -508,6 +580,7 @@ void Shell::arrange(Monitor& m) {
 
 	Client* cover = nullptr;
 	for(Client* c : ws.all()) {
+		if(!c->pad().empty()) continue;
 		if(c->fullscreen()) {
 			cover = c;
 			break;
@@ -516,8 +589,8 @@ void Shell::arrange(Monitor& m) {
 	}
 
 	for(Client* c : ws.all()) {
-		const bool keep =
-			!cover || c == cover || (c->sticky() && c->floating());
+		const bool keep = !cover || c == cover || !c->pad().empty() ||
+						  (c->sticky() && c->floating());
 		wlr_scene_node_set_enabled(&c->tree()->node, keep);
 	}
 }
@@ -587,7 +660,7 @@ void Shell::set_maximized(Client* c, bool on) {
 	if(c->maximized() == on) return;
 
 	Monitor& m = *c->monitor();
-	if(on)
+	if(on && c->pad().empty())
 		for(Client* o : m.workspaces[c->workspace()].all())
 			o->set_maximized(false);
 
@@ -597,8 +670,8 @@ void Shell::set_maximized(Client* c, bool on) {
 }
 
 wlr_scene_tree* Shell::layer_for(const Client* c) const {
+	if(c->sticky() || !c->pad().empty()) return sticky_layer_;
 	if(c->fullscreen()) return fullscreen_layer_;
-	if(c->sticky()) return sticky_layer_;
 	if(c->floating()) return floating_layer_;
 	return windows_layer_;
 }
@@ -687,11 +760,11 @@ void Shell::drop(Client* c) {
 	Client* target = insertion_target(ws, c);
 	insert(c, *m, m->current, target);
 
-	if(target && ws.layout->name() == "master-stack" && hooks.cursor_pos) {
+	if(target && ws.layout->name() == "master-stack") {
 		auto& v = ws.clients;
 		std::erase(v, c);
 		auto it = std::find(v.begin(), v.end(), target);
-		const auto [cx, cy] = hooks.cursor_pos();
+		const auto [cx, cy] = seat_->cursor_pos();
 		const Rect& b = target->box();
 		const bool below = static_cast<MasterStack&>(*ws.layout).stack_below;
 		const bool after = below ? cx > b.x + b.w / 2.0 : cy > b.y + b.h / 2.0;
@@ -701,16 +774,102 @@ void Shell::drop(Client* c) {
 	arrange(*m);
 }
 
-void Shell::show_workspace(Monitor& m, size_t idx) {
-	if(idx >= m.workspaces.size() || idx == m.current) return;
+namespace {
+bool stays(const Client* c) {  // sticky windows don't scroll
+	return !c->pad().empty() ||
+		   (c->sticky() && c->floating() && !c->fullscreen());
+}
+}  // namespace
 
+void Shell::carry_sticky(Monitor& m, size_t to) {
 	auto& from = m.ws().floating;
 	for(Client* c : std::vector<Client*>(from)) {
-		if(!c->sticky() || c->fullscreen()) continue;
+		if(!stays(c)) continue;
 		std::erase(from, c);
-		m.workspaces[idx].floating.push_back(c);
-		c->set_workspace(idx);
+		m.workspaces[to].floating.push_back(c);
+		c->set_workspace(to);
 	}
+}
+
+bool Shell::swipe_begin() {
+	swipe_ = {.mon = active_monitor()};
+	return swipe_.mon != nullptr;
+}
+
+void Shell::swipe_update(double total, double step) {
+	Monitor* m = swipe_.mon;
+	if(!m) return;
+	const int w = m->full.w;
+	int off = std::clamp(
+		static_cast<int>(std::lround(total * 4)), -w, w);  // 4 = speed
+
+	std::optional<size_t> to;
+	if(off < 0 && m->current + 1 < m->workspaces.size()) to = m->current + 1;
+	else if(off > 0 && m->current > 0) to = m->current - 1;
+	else off /= 4;	// rubber band at the ends
+
+	if(swipe_.to != to) {  // direction reversed, or first movement
+		if(swipe_.to)
+			for(Client* c : m->workspaces[*swipe_.to].all()) {
+				c->drag_x(0, m->full);
+				c->set_visible(false);
+			}
+		if(to)
+			for(Client* c : m->workspaces[*to].all()) c->set_visible(true);
+		swipe_.to = to;
+	}
+
+	for(Client* c : m->ws().all())
+		if(!stays(c)) c->drag_x(off, m->full);
+	if(to)
+		for(Client* c : m->workspaces[*to].all())
+			c->drag_x(off + (off < 0 ? w : -w), m->full);
+
+	swipe_.off = off;
+	swipe_.step = step;
+	wlr_output_schedule_frame(m->output);
+}
+
+bool Shell::swipe_end(bool cancelled) {
+	const Swipe s = swipe_;
+	swipe_ = {};
+	Monitor* m = s.mon;
+	if(!m) return false;
+
+	const int w = m->full.w;
+	const bool far = std::abs(s.off) > w / 2;
+	const bool flick = std::abs(s.step) > 20 && s.step * s.off > 0;
+	const bool go = !cancelled && s.to && (far || flick);
+	const int away = s.off < 0 ? -w : w;
+
+	if(!go) {
+		for(Client* c : m->ws().all())
+			if(!stays(c)) c->glide(0, false, m->full);
+		if(s.to)
+			for(Client* c : m->workspaces[*s.to].all())
+				c->glide(-away, true, m->full);
+	} else {
+		const size_t previous = m->current;
+		carry_sticky(*m, *s.to);
+		const std::vector<Client*> old = m->ws().all();
+		wlr_ext_workspace_handle_v1_set_active(m->ws().handle, false);
+		m->current = *s.to;
+		wlr_ext_workspace_handle_v1_set_active(m->ws().handle, true);
+		arrange(*m);
+		for(Client* c : old) c->glide(away, true, m->full);
+		for(Client* c : m->ws().all())
+			if(!stays(c)) c->glide(0, false, m->full);
+		if(hooks.workspace_changed) hooks.workspace_changed(*m, previous);
+	}
+	wlr_output_schedule_frame(m->output);
+	return go;
+}
+
+void Shell::show_workspace(Monitor& m, size_t idx) {
+	if(swipe_.mon) swipe_end(true);
+	if(idx >= m.workspaces.size() || idx == m.current) return;
+
+	carry_sticky(m, idx);
 
 	const size_t previous = m.current;
 	const int dx = idx > m.current ? m.full.w : -m.full.w;
@@ -722,8 +881,7 @@ void Shell::show_workspace(Monitor& m, size_t idx) {
 	wlr_ext_workspace_handle_v1_set_active(m.ws().handle, true);
 	arrange(m);
 	for(Client* c : m.ws().all())
-		if(!(c->sticky() && !(c->sticky() && c->floating())))
-			c->slide_in(dx, 0);
+		if(c->visible() && !stays(c)) c->slide_in(dx, 0);
 
 	wlr_output_schedule_frame(m.output);
 	if(hooks.workspace_changed) hooks.workspace_changed(m, previous);
@@ -739,6 +897,7 @@ void Shell::reveal(Client* c) {
 	if(!c || !c->monitor()) return;
 	Monitor& m = *c->monitor();
 	show_workspace(m, c->workspace());
+	if(!c->pad().empty()) return;
 	for(Client* o : m.ws().all()) {
 		if(o == c) continue;
 		if(o->fullscreen()) set_fullscreen(o, false);
@@ -746,7 +905,7 @@ void Shell::reveal(Client* c) {
 	}
 }
 
-void Shell::move_to_workspace(Client* c, size_t idx) {
+void Shell::move_to_workspace(Client* c, size_t idx, bool follow) {
 	if(!c || !c->monitor()) return;
 	Monitor& m = *c->monitor();
 	if(idx >= m.workspaces.size() || idx == c->workspace()) return;
@@ -754,6 +913,7 @@ void Shell::move_to_workspace(Client* c, size_t idx) {
 	detach(c);
 	insert(c, m, idx, nullptr);
 	arrange(m);
+	if(follow) reveal(c);
 }
 
 Client* Shell::neighbor(Client* from, int dir) const {
@@ -802,31 +962,29 @@ Shell::Hit Shell::hit_test(double x, double y) const {
 }
 
 Client* Shell::insertion_target(Workspace& ws, Client* exclude) {
-	Client* focus = hooks.focused ? hooks.focused() : nullptr;
+	Client* focus = seat_->focused();
 	if(focus && (focus == exclude || focus->floating() || !focus->visible() ||
 				 !focus->monitor() ||
 				 &focus->monitor()->workspaces[focus->workspace()] != &ws))
 		focus = nullptr;
 
-	if(hooks.cursor_pos) {
-		const auto [cx, cy] = hooks.cursor_pos();
-		Client* best = nullptr;
-		double best_d = 24.0 * 24.0 + 1.0;
-		for(Client* o : ws.clients) {
-			if(o == exclude) continue;
-			const Rect& b = o->box();
-			const double dx = std::max({b.x - cx, 0.0, cx - (b.x + b.w)});
-			const double dy = std::max({b.y - cy, 0.0, cy - (b.y + b.h)});
-			const double d = dx * dx + dy * dy;
-			if(d < best_d) {
-				best_d = d;
-				best = o;
-			}
+	const auto [cx, cy] = seat_->cursor_pos();
+	Client* best = nullptr;
+	double best_d = 24.0 * 24.0 + 1.0;
+	for(Client* o : ws.clients) {
+		if(o == exclude) continue;
+		const Rect& b = o->box();
+		const double dx = std::max({b.x - cx, 0.0, cx - (b.x + b.w)});
+		const double dy = std::max({b.y - cy, 0.0, cy - (b.y + b.h)});
+		const double d = dx * dx + dy * dy;
+		if(d < best_d) {
+			best_d = d;
+			best = o;
 		}
-		if(best) {
-			focus = best;
-			ws.layout->hint_cursor(cx, cy);
-		}
+	}
+	if(best) {
+		focus = best;
+		ws.layout->hint_cursor(cx, cy);
 	}
 	return focus;
 }
@@ -899,6 +1057,7 @@ void Shell::remove_monitor(wlr_output* output) {
 					 [output](const auto& m) { return m->output == output; });
 	if(it == monitors_.end()) return;
 	const std::unique_ptr<Monitor> dead = std::move(*it);
+	if(swipe_.mon == dead.get()) swipe_ = {};
 	monitors_.erase(it);
 
 	for(auto& ws : dead->workspaces)

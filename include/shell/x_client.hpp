@@ -32,7 +32,7 @@ protected:
 	void configure(int x, int y, int w, int h) override {
 		wlr_scene_node_set_position(&tree_->node, x, y);
 		wlr_xwayland_surface_configure(xs_, x, y, w, h);
-		update_clip();
+		paint();
 	}
 	void send_activated(bool on) override {
 		wlr_xwayland_surface_activate(xs_, on);
@@ -46,6 +46,10 @@ protected:
 	}
 	void send_tiled(bool) override {}
 	wlr_box clip_box() const override { return {0, 0, inner_w_, inner_h_}; }
+	wlr_box committed_size() const override {
+		const auto& s = surface()->current;
+		return {0, 0, s.width, s.height};
+	}
 	void sync_position(int x, int y) override {
 		wlr_xwayland_surface_configure(xs_, x, y, xs_->width, xs_->height);
 	}
@@ -53,17 +57,9 @@ protected:
 private:
 	XClient(Shell* owner, wlr_xwayland_surface* xs) : Client(owner), xs_(xs) {}
 
-	static void handle_associate(wl_listener* listener, void* data);
-	static void handle_dissociate(wl_listener* listener, void* data);
-	static void handle_map(wl_listener* listener, void* data);
-	static void handle_unmap(wl_listener* listener, void* data);
-	static void handle_destroy(wl_listener* listener, void* data);
-	static void handle_moved(wl_listener* listener, void* data);
-	static void handle_request_configure(wl_listener* listener, void* data);
-	static void handle_request_fullscreen(wl_listener* listener, void* data);
-	static void handle_request_activate(wl_listener* listener, void* data);
-	static void handle_retitle_title(wl_listener* listener, void* data);
-	static void handle_retitle_class(wl_listener* listener, void* data);
+	void handle_map();
+	void handle_unmap();
+	void handle_request_configure(wlr_xwayland_surface_configure_event* ev);
 
 	wlr_xwayland_surface* xs_ = nullptr;
 	wlr_scene_tree* unmanaged_ = nullptr;

@@ -32,16 +32,28 @@ way.
 -   **Soft looks:** rounded corners, pastel borders and smooth animations.
 -   **Scratchpads and window rules** to tuck things exactly where they belong.
 -   **Lua config** with hot reload, event hooks and LuaLS completion.
+-   **Touchpad gestures**, including workspace swipes that follow your fingers.
+-   **Screen sharing** of a whole output or a single window.
+-   **Taskbar friendly:** foreign toplevel management, ext-workspace and a small
+    JSON IPC socket.
 -   **Up to 32 workspaces** (9 by default).
 -   **XWayland**, layer shell, session lock, screencopy and more.
 
 ##   Requirements
 
 - Linux, a C++23 compiler, `meson`, `ninja` and `pkg-config`
-- wlroots 0.20 and SceneFX 0.5
+- wlroots 0.20 (SceneFX 0.5 is vendored, so you don't install it)
 - wayland-server, `wayland-protocols`, `wayland-scanner`
 - Lua 5.4+, xkbcommon, libinput, xcb, xcb-icccm
 - XWayland for X11 apps
+
+Optional, at runtime:
+
+- `xdg-desktop-portal`, `-gtk` and `-wlr` for file dialogs, screenshots and
+  screen sharing
+- `fuzzel` to choose what to share
+- `gnome-keyring` for the Secret portal
+- `notify-send` for config error notices
 
 ##   Install
 
@@ -54,6 +66,9 @@ sudo meson install -C builddir
 ```
 
 Then pick **UwUwm** in your display manager, or run `uwuwm` from a TTY.
+
+The session starts `uwuwm-session.target`, which binds to
+`graphical-session.target` for your user services.
 
 ##   Default keys
 
@@ -73,7 +88,7 @@ Then pick **UwUwm** in your display manager, or run `uwuwm` from a TTY.
 ##   Configure
 
 Your config lives at `~/.config/uwuwm/config.lua` (or under
-`$XDG_CONFIG_HOME`).
+`$XDG_CONFIG_HOME`). An example is installed at `/etc/xdg/uwuwm/config.lua`.
 
 > **Heads up!** Your first `uwu.bind` call removes **all** built-in binds, so
 > bring along every key you want to keep.
@@ -87,6 +102,13 @@ uwu.layout.default = "dwindle"
 uwu.layout.gap = 8
 
 uwu.input.kb_layout = "gb"
+
+uwu.anim.duration = 250       -- milliseconds, 0-2000
+uwu.anim.curve = "out_expo"
+
+uwu.env("MOZ_ENABLE_WAYLAND", "1")
+
+uwu.gesture({ fingers = 3, horizontal = "workspace", up = uwu.client.fullscreen() })
 
 uwu.bind("super+return", uwu.spawn("wezterm"))
 uwu.bind("super+q", uwu.client.close())
@@ -103,7 +125,20 @@ uwu.bind("super+s", uwu.scratchpad.toggle("term"))
 uwu.rule({ app_id = "pavucontrol", float = true })
 ```
 
+Binds repeat while held unless you pass `{ repeating = false }`.
+
 The full API is documented in [`assets/meta/uwu.lua`](assets/meta/uwu.lua).
+
+##   IPC
+
+Connect to `$UWUWM_SOCK` to get one JSON line straight away, then another on
+each change:
+
+```json
+{"monitors":[{"name":"eDP-1","active":0,"workspaces":[2,0,1]}]}
+```
+
+`active` counts from 0, and each entry in `workspaces` is a window count.
 
 ---
 

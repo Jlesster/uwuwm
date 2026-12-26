@@ -68,7 +68,8 @@ public:
 	void set_host(Host h) { host_ = std::move(h); }
 	const Host& host() const { return host_; }
 
-	void call(int ref, std::optional<shell::Client*> under);
+	void call(int ref, std::optional<shell::Client*> under, bool follow);
+	bool follow() const { return follow_; }
 	shell::Client* target() const { return under_ ? *under_ : host_.focused(); }
 
 	void emit(const Event& ev);
@@ -91,6 +92,7 @@ private:
 	std::array<std::vector<int>, size_t(Event::Type::Count)> handlers_;
 
 	bool loading_ = true;
+	bool follow_ = false;
 };
 
 }  // namespace uwuwm::lua

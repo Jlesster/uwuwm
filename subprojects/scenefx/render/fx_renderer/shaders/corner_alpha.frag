@@ -1,57 +1,30 @@
-float get_dist(vec2 q, float radius) {
-	return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - radius;
-}
-
-// Note: Returns 0.0 if outside, 1.0 if inside the bounds. The is_cutout parameter
-// reverses this, 0.0 inside cutout and 1.0 for outside cutout.
 float corner_alpha(vec2 size, vec2 position, bool is_cutout,
 		float radius_tl, float radius_tr, float radius_bl, float radius_br) {
-	if (radius_tl <= 0.0
-			&& radius_tr <= 0.0
-			&& radius_bl <= 0.0
-			&& radius_br <= 0.0) {
+	// keep this: square holes are already cut out on the CPU side
+	if (radius_tl <= 0.0 && radius_tr <= 0.0
+			&& radius_bl <= 0.0 && radius_br <= 0.0) {
 		return 1.0;
 	}
 
-	vec2 relative_pos = (gl_FragCoord.xy - position);
+	// pixel position relative to the centre of the box
+	vec2 p = gl_FragCoord.xy - position - size * 0.5;
 
-	if (relative_pos.x < 0.0 || relative_pos.y < 0.0
-			|| relative_pos.x > size.x || relative_pos.y > size.y) {
-		if (is_cutout) {
-			return 1.0;
-		}
-		discard;
-	}
+	// the radius belonging to this quadrant (negative y is the top)
+	float r = p.x < 0.0
+		? (p.y < 0.0 ? radius_tl : radius_bl)
+		: (p.y < 0.0 ? radius_tr : radius_br);
 
-	bool is_top_left = radius_tl > 0.0
-		&& relative_pos.x <= radius_tl
-		&& relative_pos.y <= radius_tl;
-	bool is_top_right = radius_tr > 0.0
-		&& relative_pos.x >= size.x - radius_tr
-		&& relative_pos.y <= radius_tr;
-	bool is_bottom_left = radius_bl > 0.0
-		&& relative_pos.x <= radius_bl
-		&& relative_pos.y >= size.y - radius_bl;
-	bool is_bottom_right = radius_br > 0.0
-		&& relative_pos.x >= size.x - radius_br
-		&& relative_pos.y >= size.y - radius_br;
-	if (!is_top_left && !is_top_right && !is_bottom_left && !is_bottom_right) {
-		if (is_cutout) {
-			discard;
-		}
+	// signed distance to the rounded box: negative inside.
+	// callers pass size - 1, so add the 1 back for the real edges
+	vec2 q = abs(p) - (size + 1.0) * 0.5 + r;
+	if(min(q.x, q.y) <= -1.0) {
 		return 1.0;
 	}
+	const float n = 3.0;
+	vec2 c = max(q, 0.0);
+	float dist = pow(pow(c.x, n) + pow(c.y, n), 1.0 / n) + min(max(q.x, q.y), 0.0) - r;
 
-	vec2 top_left = abs(relative_pos - size) - size + radius_tl;
-	vec2 top_right = abs(relative_pos - vec2(0, size.y)) - size + radius_tr;
-	vec2 bottom_left = abs(relative_pos - vec2(size.x, 0)) - size + radius_bl;
-	vec2 bottom_right = abs(relative_pos) - size + radius_br;
-
-	float dist = max(
-		max(get_dist(top_left, radius_tl), get_dist(top_right, radius_tr)),
-		max(get_dist(bottom_left, radius_bl), get_dist(bottom_right, radius_br))
-	);
-
-	float result = smoothstep(0.0, 1.0, dist);
-	return is_cutout ? result : 1.0 - result;
+	// edges fall between pixel centres, so straight sides are a clean 1 or 0
+	float inside = clamp(0.5 - dist, 0.0, 1.0);
+	return is_cutout ? 1.0 - inside : inside;
 }

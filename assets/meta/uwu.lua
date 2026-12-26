@@ -62,6 +62,23 @@ function uwu.workspace.move(n, id) end
 ---@return integer # 1-based
 function uwu.workspace.current() end
 
+---@alias uwu.Curve
+---| "linear"
+---| "in_quad"
+---| "out_quad"
+---| "in_out_quad"
+---| "in_expo"
+---| "out_expo"
+---| "in_out_expo"
+
+---Window animations. Call with a table, or set fields one at a time.
+---@class (exact) uwu.Anim
+---@overload fun(opts: table)
+---@field enabled boolean default true
+---@field duration integer milliseconds, 0-2000, default 250
+---@field curve uwu.Curve default "out_expo"
+uwu.anim = {}
+
 ---@class (exact) uwu.Input
 ---@overload fun(opts: table)
 ---@field kb_layout string
@@ -88,6 +105,8 @@ uwu.input = {}
 ---@field scale? number 0.5-4
 ---@field transform? 0|90|180|270
 ---@field position? uwu.Position
+---@field allow_tearing? boolean for fullscreen apps that ask for it
+--- @field max_render_time? integer milliseconds, 0-100; 0 renders immediately
 
 ---@type table<string, uwu.MonitorRule?>
 uwu.monitors = {}
@@ -95,6 +114,11 @@ uwu.monitors = {}
 ---Run once at compositor startup. A list runs each command separately.
 ---@param cmd string|string[]
 function uwu.autostart(cmd) end
+
+---Set an environment variable for programs started by the compositor.
+---@param name string
+---@param value string
+function uwu.env(name, value) end
 
 ---@alias uwu.WindowEvent "window_open"|"window_close"|"window_focus"
 
@@ -120,6 +144,7 @@ function uwu.spawn(cmd) end
 ---@class uwu.BindOpts
 ---@field locked? boolean also works on the lock screen
 ---@field repeating? boolean repeats while held
+---@field follow? boolean follow a window move to another workspace
 
 ---@class uwu.Command : uwu.BindOpts
 ---@field [integer] string several strings are piped together
@@ -129,6 +154,22 @@ function uwu.spawn(cmd) end
 ---@param action fun()|uwu.Command
 ---@param opts? uwu.BindOpts only with a function
 function uwu.bind(combo, action, opts) end
+
+---@class uwu.GestureSpec
+---@field fingers integer 2-5; swipes normally need 3 or more
+---@field mods? string e.g. "super+shift"
+---@field locked? boolean also works on the lock screen
+---@field left? fun()|uwu.Command
+---@field right? fun()|uwu.Command
+---@field up? fun()|uwu.Command
+---@field down? fun()|uwu.Command
+---@field pinch_in? fun()|uwu.Command
+---@field pinch_out? fun()|uwu.Command
+---@field horizontal? "workspace" scroll workspaces with your fingers
+
+---Bind touchpad gestures. A bound direction hides that gesture from apps.
+---@param spec uwu.GestureSpec
+function uwu.gesture(spec) end
 
 ---Quit the compositor.
 ---@return uwu.Callback

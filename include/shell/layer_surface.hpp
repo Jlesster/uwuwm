@@ -1,8 +1,10 @@
 #pragma once
 
+#include "config/config.hpp"
 #include "wayland/listener.hpp"
 #include "wayland/wayland_headers.hpp"
 
+#include <chrono>
 #include <memory>
 
 namespace uwuwm::shell {
@@ -17,19 +19,20 @@ public:
 	wlr_layer_surface_v1* wlr() const { return surface_; }
 	wlr_scene_layer_surface_v1* scene() const { return scene_; }
 
+	bool tick(std::chrono::steady_clock::time_point now,
+			  const config::Config& cfg);
+
 private:
 	LayerSurface(Shell* owner, wlr_layer_surface_v1* surface)
 		: owner_(owner), surface_(surface) {}
 
-	static void handle_map(wl_listener* listener, void* data);
-	static void handle_unmap(wl_listener* listener, void* data);
-	static void handle_commit(wl_listener* listener, void* data);
-	static void handle_destroy(wl_listener* listener, void* data);
-	static void handle_new_popup(wl_listener* listener, void* data);
+	bool animating_ = false;
+	int rest_y_ = 0;
 
 	Shell* owner_ = nullptr;
 	wlr_layer_surface_v1* surface_ = nullptr;
 	wlr_scene_layer_surface_v1* scene_ = nullptr;
+	std::chrono::steady_clock::time_point started_{};
 
 	Listener map_;
 	Listener unmap_;
@@ -39,4 +42,3 @@ private:
 };
 
 }  // namespace uwuwm::shell
-

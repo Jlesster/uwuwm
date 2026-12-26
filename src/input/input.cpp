@@ -15,27 +15,12 @@ namespace uwuwm::input {
 std::unique_ptr<Keyboard> Keyboard::create(Seat* owner) {
 	std::unique_ptr<Keyboard> kb(new Keyboard(owner));
 	kb->wlr_group_ = wlr_keyboard_group_create();
-	if(!kb->wlr_group_) return nullptr;
+	if(!kb->wlr_group_ || !kb->set_keymap({})) return nullptr;
 
-	xkb_context* ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-	if(!ctx) return nullptr;
-
-	xkb_keymap* keymap =
-		xkb_keymap_new_from_names(ctx, nullptr, XKB_KEYMAP_COMPILE_NO_FLAGS);
-	if(!keymap) {
-		xkb_context_unref(ctx);
-		return nullptr;
-	}
-
-	wlr_keyboard* wlr_kb = &kb->wlr_group_->keyboard;
-	wlr_keyboard_set_keymap(wlr_kb, keymap);
-	wlr_keyboard_set_repeat_info(wlr_kb, 25, 600);
-
-	xkb_keymap_unref(keymap);
-	xkb_context_unref(ctx);
-
-	kb->key_.connect(&wlr_kb->events.key, handle_key);
-	kb->modifiers_.connect(&wlr_kb->events.modifiers, handle_modifiers);
+	auto* wlr_kb = &kb->wlr_group_->keyboard;
+	kb->key_.connect(&wlr_kb->events.key, kb.get(), &Keyboard::handle_key);
+	kb->modifiers_.connect(
+		&wlr_kb->events.modifiers, kb.get(), &Keyboard::handle_modifiers);
 	kb->repeat_timer_ = wl_event_loop_add_timer(
 		wl_display_get_event_loop(owner->wlr()->display),
 		handle_repeat,
@@ -79,15 +64,11 @@ void Keyboard::add(wlr_keyboard* kb) {
 	wlr_keyboard_group_add_keyboard(wlr_group_, kb);
 }
 
-void Keyboard::handle_key(wl_listener* listener, void* data) {
-	Keyboard* self = wl_container_of(listener, self, key_);
-	// register idle notifiers
-	self->owner_->activity();
+void Keyboard::handle_key(wlr_keyboard_key_event* event) {
+	owner_->activity();
 
-	auto* event = static_cast<wlr_keyboard_key_event*>(data);
-
-	Seat* server = self->owner_;
-	wlr_keyboard* wlr_kb = &self->wlr_group_->keyboard;
+	Seat* server = owner_;
+	wlr_keyboard* wlr_kb = &wlr_group_->keyboard;
 
 	uint32_t keycode = event->keycode + 8;
 
@@ -103,9 +84,10 @@ void Keyboard::handle_key(wl_listener* listener, void* data) {
 	uint32_t mods = wlr_keyboard_get_modifiers(wlr_kb);
 
 	if(event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
-		self->stop_repeat();
+		stop_repeat();
 		const uint32_t held = mods;
 		server->bind_repeats = false;
+		consumed_.insert(event->keycode);
 		handled = server->handle_keybind(mods, sym);
 
 		if(!handled) {
@@ -117,19 +99,18 @@ void Keyboard::handle_key(wl_listener* listener, void* data) {
 				handled = server->handle_keybind(mods, sym);
 			}
 		}
-		if(handled) self->consumed_.insert(event->keycode);
-		else self->consumed_.erase(event->keycode);
+		if(!handled) consumed_.erase(event->keycode);
 
-		if(handled && server->bind_repeats && self->rate_ > 0) {
-			self->repeat_code_ = event->keycode;
-			self->repeat_held_ = held;
-			self->repeat_mods_ = mods;
-			self->repeat_sym_ = sym;
-			wl_event_source_timer_update(self->repeat_timer_, self->delay_);
+		if(handled && server->bind_repeats && rate_ > 0) {
+			repeat_code_ = event->keycode;
+			repeat_held_ = held;
+			repeat_mods_ = mods;
+			repeat_sym_ = sym;
+			wl_event_source_timer_update(repeat_timer_, delay_);
 		}
 	} else {
-		if(event->keycode == self->repeat_code_) self->stop_repeat();
-		if(self->consumed_.erase(event->keycode)) handled = true;
+		if(event->keycode == repeat_code_) stop_repeat();
+		if(consumed_.erase(event->keycode)) handled = true;
 	}
 
 	if(!handled) {
@@ -145,7 +126,8 @@ int Keyboard::handle_repeat(void* data) {
 	if(!self->repeat_code_) return 0;
 
 	seat->bind_repeats = false;
-	if(wlr_keyboard_get_modifiers(&self->wlr_group_->keyboard) ==
+	if(self->rate_ > 0 &&
+	   wlr_keyboard_get_modifiers(&self->wlr_group_->keyboard) ==
 		   self->repeat_held_ &&
 	   seat->handle_keybind(self->repeat_mods_, self->repeat_sym_) &&
 	   seat->bind_repeats)
@@ -154,10 +136,9 @@ int Keyboard::handle_repeat(void* data) {
 	return 0;
 }
 
-void Keyboard::handle_modifiers(wl_listener* listener, void* data) {
-	Keyboard* self = wl_container_of(listener, self, modifiers_);
-	Seat* server = self->owner_;
-	wlr_keyboard* wlr_kb = &self->wlr_group_->keyboard;
+void Keyboard::handle_modifiers() {
+	Seat* server = owner_;
+	wlr_keyboard* wlr_kb = &wlr_group_->keyboard;
 	wlr_seat_set_keyboard(server->wlr(), wlr_kb);
 	wlr_seat_keyboard_notify_modifiers(server->wlr(), &wlr_kb->modifiers);
 }

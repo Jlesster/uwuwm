@@ -23,19 +23,15 @@ public:
 
 private:
 	struct Surface {
-		SessionLock* owner = nullptr;
 		wlr_session_lock_surface_v1* wlr = nullptr;
 		wlr_scene_tree* tree = nullptr;
 		Listener map;
 		Listener destroy;
 	};
 
-	static void handle_new_lock(wl_listener* listener, void* data);
-	static void handle_new_surface(wl_listener* listener, void* data);
-	static void handle_unlock(wl_listener* listener, void* data);
-	static void handle_lock_destroy(wl_listener* listener, void* data);
-	static void handle_map(wl_listener* listener, void* data);
-	static void handle_surface_destroy(wl_listener* listener, void* data);
+	void handle_new_lock(wlr_session_lock_v1* lock);
+	void handle_new_surface(wlr_session_lock_surface_v1* surface);
+	void remove_surface(Surface* s);
 
 	wlr_output_layout* layout_ = nullptr;
 	input::Seat* seat_ = nullptr;

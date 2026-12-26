@@ -19,7 +19,8 @@ SessionLock::SessionLock(wl_display* display,
 	wlr_scene_node_set_enabled(&tree_->node, false);
 
 	auto* mgr = wlr_session_lock_manager_v1_create(display);
-	new_lock_.connect(&mgr->events.new_lock, handle_new_lock);
+	new_lock_.connect(
+		&mgr->events.new_lock, this, &SessionLock::handle_new_lock);
 }
 
 void SessionLock::arrange() {
@@ -47,71 +48,58 @@ shell::Shell::Hit SessionLock::hit_test(double x, double y) const {
 	return h;
 }
 
-void SessionLock::handle_new_lock(wl_listener* listener, void* data) {
-	SessionLock* self = wl_container_of(listener, self, new_lock_);
-	auto* lock = static_cast<wlr_session_lock_v1*>(data);
-	if(self->lock_) {
+void SessionLock::handle_new_lock(wlr_session_lock_v1* lock) {
+	if(lock_) {
 		wlr_session_lock_v1_destroy(lock);
 		return;
 	}
 
-	self->lock_ = lock;
-	self->locked_ = true;
-	self->new_surface_.connect(&lock->events.new_surface, handle_new_surface);
-	self->unlock_.connect(&lock->events.unlock, handle_unlock);
-	self->destroy_.connect(&lock->events.destroy, handle_lock_destroy);
+	lock_ = lock;
+	locked_ = true;
+	new_surface_.connect(
+		&lock->events.new_surface, this, &SessionLock::handle_new_surface);
+	unlock_.connect(&lock->events.unlock, [this](void*) {
+		locked_ = false;
+		wlr_scene_node_set_enabled(&tree_->node, false);
+		seat_->unlock();
+	});
+	destroy_.connect(&lock->events.destroy, [this](void*) {
+		new_surface_.disconnect();
+		unlock_.disconnect();
+		destroy_.disconnect();
+		lock_ = nullptr;
+	});
 
-	wlr_scene_node_set_enabled(&self->tree_->node, true);
-	self->arrange();
-	self->seat_->lock(nullptr);
+	wlr_scene_node_set_enabled(&tree_->node, true);
+	arrange();
+	seat_->lock(nullptr);
 	wlr_session_lock_v1_send_locked(lock);
 }
 
-void SessionLock::handle_new_surface(wl_listener* listener, void* data) {
-	SessionLock* self = wl_container_of(listener, self, new_surface_);
+void SessionLock::handle_new_surface(wlr_session_lock_surface_v1* surface) {
 	auto s = std::make_unique<Surface>();
-	s->owner = self;
-	s->wlr = static_cast<wlr_session_lock_surface_v1*>(data);
-	s->tree = wlr_scene_subsurface_tree_create(self->tree_, s->wlr->surface);
+	s->wlr = surface;
+	s->tree = wlr_scene_subsurface_tree_create(tree_, s->wlr->surface);
 	if(!s->tree) return;
-	s->map.connect(&s->wlr->surface->events.map, handle_map);
-	s->destroy.connect(&s->wlr->events.destroy, handle_surface_destroy);
-	self->surfaces_.push_back(std::move(s));
-	self->arrange();
+	auto* x = s.get();
+	s->map.connect(&s->wlr->surface->events.map,
+				   [this, x](void*) { seat_->lock(x->wlr->surface); });
+	s->destroy.connect(&s->wlr->events.destroy,
+					   [this, x](void*) { remove_surface(x); });
+	surfaces_.push_back(std::move(s));
+	arrange();
 }
 
-void SessionLock::handle_map(wl_listener* listener, void*) {
-	Surface* s = wl_container_of(listener, s, map);
-	s->owner->seat_->lock(s->wlr->surface);
-}
-
-void SessionLock::handle_surface_destroy(wl_listener* listener, void*) {
-	Surface* s = wl_container_of(listener, s, destroy);
-	SessionLock* self = s->owner;
-	std::erase_if(self->surfaces_, [s](const std::unique_ptr<Surface>& p) {
+void SessionLock::remove_surface(Surface* s) {
+	std::erase_if(surfaces_, [s](const std::unique_ptr<Surface>& p) {
 		return p.get() == s;
 	});
-	if(!self->locked_) return;
+	if(!locked_) return;
 
 	wlr_surface* next = nullptr;
-	for(auto& p : self->surfaces_)
+	for(auto& p : surfaces_)
 		if(p->wlr->surface->mapped) next = p->wlr->surface;
-	self->seat_->lock(next);
-}
-
-void SessionLock::handle_unlock(wl_listener* listener, void*) {
-	SessionLock* self = wl_container_of(listener, self, unlock_);
-	self->locked_ = false;
-	wlr_scene_node_set_enabled(&self->tree_->node, false);
-	self->seat_->unlock();
-}
-
-void SessionLock::handle_lock_destroy(wl_listener* listener, void*) {
-	SessionLock* self = wl_container_of(listener, self, destroy_);
-	self->new_surface_.disconnect();
-	self->unlock_.disconnect();
-	self->destroy_.disconnect();
-	self->lock_ = nullptr;
+	seat_->lock(next);
 }
 
 }  // namespace uwuwm

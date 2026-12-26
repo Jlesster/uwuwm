@@ -21,16 +21,22 @@ public:
 	using HitFn = std::function<shell::Shell::Hit(double, double)>;
 	using MouseBindFn = std::function<bool(
 		uint32_t mods, uint32_t button, shell::Client* target)>;
+	using ProbeFn = std::function<bool(uint32_t mods, uint32_t code)>;
 
 	shell::Shell* shell() const { return shell_; }
 	void set_shell(shell::Shell* s) { shell_ = s; }
 	void set_hit_test(HitFn fn) { hit_fn_ = std::move(fn); }
+	void set_bind_probe(ProbeFn fn) { probe_ = std::move(fn); }
 	void set_mousebind_handler(MouseBindFn fn) {
 		on_mousebind_ = std::move(fn);
 	}
 
 	void set_focus_listener(std::function<void(shell::Client*)> fn) {
 		on_focus_ = std::move(fn);
+	}
+
+	bool has_bind(uint32_t mods, uint32_t code) const {
+		return probe_ && probe_(mods, code);
 	}
 
 	static std::unique_ptr<Seat> create(wl_display* display,
@@ -73,6 +79,11 @@ public:
 		if(cursor_) cursor_->release(c);
 	}
 
+	uint32_t mods() const {
+		wlr_keyboard* kb = wlr_seat_get_keyboard(seat_);
+		return kb ? wlr_keyboard_get_modifiers(kb) : 0;
+	}
+
 	bool bind_repeats = false;
 	void set_keybind_handler(KeybindFn fn) { on_keybind_ = std::move(fn); }
 
@@ -83,6 +94,7 @@ public:
 		return on_keybind_ && on_keybind_(mods, sym);
 	}
 
+	bool locked() const { return locked_; }
 	void lock(wlr_surface* surface);
 	void unlock();
 
@@ -109,13 +121,7 @@ public:
 	}
 
 	wlr_pointer_constraint_v1* constraint() const { return active_; }
-
-	static void handle_new_input(wl_listener* listener, void* data);
-	static void handle_request_set_cursor(wl_listener* listener, void* data);
-	static void handle_request_set_selection(wl_listener* listener, void* data);
-	static void handle_request_set_primary_selection(wl_listener* listener,
-													 void* data);
-	static void handle_request_set_shape(wl_listener* listener, void* data);
+	wlr_pointer_gestures_v1* gestures() const { return gestures_; }
 
 private:
 	Seat() = default;
@@ -129,7 +135,6 @@ private:
 	const config::Config* cfg_ = nullptr;
 
 	struct Pointer {
-		Seat* seat = nullptr;
 		wlr_input_device* dev = nullptr;
 		Listener destroy;
 	};
@@ -144,18 +149,18 @@ private:
 	void update_constraint();
 	void restore_cursor_hint();
 
-	static void handle_request_start_drag(wl_listener* listener, void* data);
-	static void handle_start_drag(wl_listener* listener, void* data);
-	static void handle_drag_destroy(wl_listener* listener, void* data);
-	static void handle_new_constraint(wl_listener* listener, void* data);
-	static void handle_pointer_focus(wl_listener* listener, void* data);
-	static void handle_pointer_destroy(wl_listener* listener, void* data);
-	static void handle_keyboard_focus(wl_listener* listener, void* data);
-	static void handle_constraint_destroy(wl_listener* listener, void* data);
+	void handle_new_input(wlr_input_device* dev);
+	void handle_request_set_cursor(
+		wlr_seat_pointer_request_set_cursor_event* ev);
+	void handle_request_set_shape(
+		wlr_cursor_shape_manager_v1_request_set_shape_event* ev);
+	void handle_request_start_drag(wlr_seat_request_start_drag_event* ev);
+	void handle_start_drag(wlr_drag* drag);
 
 	wlr_relative_pointer_manager_v1* relative_ = nullptr;
 	wlr_pointer_constraints_v1* constraints_ = nullptr;
 	wlr_pointer_constraint_v1* active_ = nullptr;
+	wlr_pointer_gestures_v1* gestures_ = nullptr;
 	wlr_layer_surface_v1* layer_focus_ = nullptr;
 	wlr_idle_notifier_v1* idle_ = nullptr;
 	wlr_scene_tree* drag_tree_ = nullptr;
@@ -180,6 +185,7 @@ private:
 	Listener constraint_destroy_;
 
 	KeybindFn on_keybind_;
+	ProbeFn probe_;
 };
 
 }  // namespace uwuwm::input

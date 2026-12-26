@@ -22,9 +22,14 @@ public:
 	virtual void client_added(Workspace&, Client*, Client*) {};
 	virtual void client_removed(Workspace&, Client*) {};
 	virtual void hint_cursor(double, double) {}
-	virtual void set_gaps(int, int) {}
 	virtual void toggle_split(Client*) {}
 	virtual void adjust_ratio(Workspace&, Client*, float) {}
+	virtual void set_gaps(int g, int og) {
+		gap = g;
+		outer_gap = og;
+	}
+
+	int gap = 8, outer_gap = 8;
 };
 
 class MasterStack final : public Layout {
@@ -35,16 +40,9 @@ public:
 	void toggle_split(Client*) override { stack_below = !stack_below; }
 	void adjust_ratio(Workspace& ws, Client* c, float delta) override;
 
-	void set_gaps(int g, int og) override {
-		gap = g;
-		outer_gap = og;
-	}
-
 	bool stack_below = false;
 	int n_master = 1;
 	float ratio = 0.5f;
-	int gap = 8;
-	int outer_gap = 8;
 };
 
 class DwindleLayout final : public Layout {
@@ -57,15 +55,6 @@ public:
 
 	void toggle_split(Client* c) override;
 	void adjust_ratio(Workspace&, Client* c, float delta) override;
-
-	void set_gaps(int g, int og) override {
-		gap = g;
-		outer_gap = og;
-	}
-
-	int gap = 8;
-	int outer_gap = 8;
-	bool preserve_split = false;
 
 private:
 	struct Node {

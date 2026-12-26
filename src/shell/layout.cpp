@@ -11,41 +11,21 @@ namespace uwuwm::shell {
 
 namespace {
 
-void column(std::vector<Client*>& cs,
-			size_t first,
-			size_t count,
-			int x,
-			int w,
-			int y,
-			int h,
-			int gap) {
-	if(count == 0) return;
+void split(std::vector<Client*>& cs,
+		   size_t first,
+		   size_t count,
+		   Rect r,
+		   int gap,
+		   bool vertical) {
 	const int n = static_cast<int>(count);
-	const int each = (h - gap * (n - 1)) / n;
-	int cy = y;
-	for(size_t i = 0; i < count; ++i) {
-		const int ch = (i == count - 1) ? (y + h - cy) : each;
-		cs[first + i]->set_geometry({x, cy, w, std::max(1, ch)});
-		cy += ch + gap;
-	}
-}
-
-void row(std::vector<Client*>& cs,
-		 size_t first,
-		 size_t count,
-		 int x,
-		 int w,
-		 int y,
-		 int h,
-		 int gap) {
-	if(count == 0) return;
-	const int n = static_cast<int>(count);
-	const int each = (w - gap * (n - 1)) / n;
-	int cx = x;
-	for(size_t i = 0; i < count; ++i) {
-		const int cw = (i == count - 1) ? (x + w - cx) : each;
-		cs[first + i]->set_geometry({cx, y, std::max(1, cw), h});
-		cx += cw + gap;
+	int& pos = vertical ? r.y : r.x;
+	int& len = vertical ? r.h : r.w;
+	const int end = pos + len;
+	const int each = (len - gap * (n - 1)) / n;
+	for(int i = 0; i < n; ++i) {
+		len = std::max(1, i == n - 1 ? end - pos : each);
+		cs[first + i]->set_geometry(r);
+		pos += len + gap;
 	}
 }
 
@@ -71,27 +51,21 @@ void MasterStack::arrange(Workspace& ws, const Rect& area) {
 		std::clamp<size_t>(static_cast<size_t>(std::max(1, n_master)), 1, n);
 	const size_t ns = n - nm;
 
+	const bool v = !stack_below;
+	if(ns == 0) return split(ws.clients, 0, nm, r, gap, v);
+
+	Rect a = r, b = r;
 	if(stack_below) {
-		if(ns == 0) {
-			row(ws.clients, 0, nm, r.x, r.w, r.y, r.h, gap);
-			return;
-		}
-		const int mh = static_cast<int>(r.h * ratio) - gap / 2;
-		const int sy = r.y + mh + gap;
-		row(ws.clients, 0, nm, r.x, r.w, r.y, mh, gap);
-		row(ws.clients, nm, ns, r.x, r.w, sy, r.y + r.h - sy, gap);
-		return;
+		a.h = static_cast<int>(r.h * ratio) - gap / 2;
+		b.y += a.h + gap;
+		b.h -= a.h + gap;
+	} else {
+		a.w = static_cast<int>(r.w * ratio) - gap / 2;
+		b.x += a.w + gap;
+		b.w -= a.w + gap;
 	}
-
-	if(ns == 0) {
-		column(ws.clients, 0, nm, r.x, r.w, r.y, r.h, gap);
-		return;
-	}
-
-	const int mw = static_cast<int>(r.w * ratio) - gap / 2;
-	const int sx = r.x + mw + gap;
-	column(ws.clients, 0, nm, r.x, mw, r.y, r.h, gap);
-	column(ws.clients, nm, ns, sx, r.x + r.w - sx, r.y, r.h, gap);
+	split(ws.clients, 0, nm, a, gap, v);
+	split(ws.clients, nm, ns, b, gap, v);
 }
 
 void DwindleLayout::arrange(Workspace& ws, const Rect& area) {
@@ -118,7 +92,7 @@ void DwindleLayout::place(Node* n, std::vector<Client*>& order) {
 	}
 
 	const Rect& b = n->box;
-	const bool horiz = (n->locked || preserve_split) ? n->horiz : b.w > b.h;
+	const bool horiz = n->locked ? n->horiz : b.w > b.h;
 	n->horiz = horiz;
 	if(horiz) {
 		const int aw = static_cast<int>(b.w * n->ratio);

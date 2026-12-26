@@ -25,30 +25,20 @@ std::unique_ptr<Popup> Popup::create(Shell* owner, wlr_xdg_popup* popup) {
 	popup->base->data = wlr_scene_xdg_surface_create(tree, popup->base);
 	if(!popup->base->data) return nullptr;
 
-	p->commit_.connect(&popup->base->surface->events.commit, handle_commit);
-	p->destroy_.connect(&popup->events.destroy, handle_destroy);
-	p->reposition_.connect(&popup->events.reposition, handle_reposition);
+	auto* s = p.get();
+	p->commit_.connect(&popup->base->surface->events.commit, [s](void*) {
+		if(!s->popup_->base->initial_commit) return;
+		s->unconstrain();
+		wlr_xdg_surface_schedule_configure(s->popup_->base);
+	});
+	p->destroy_.connect(&popup->events.destroy,
+						[s](void*) { s->owner_->popup_destroyed(s); });
+	p->reposition_.connect(&popup->events.reposition, [s](void*) {
+		s->unconstrain();
+		if(s->popup_->base->initialized)
+			wlr_xdg_surface_schedule_configure(s->popup_->base);
+	});
 	return p;
-}
-
-void Popup::handle_commit(wl_listener* listener, void*) {
-	Popup* self = wl_container_of(listener, self, commit_);
-	if(self->popup_->base->initial_commit) {
-		self->unconstrain();
-		wlr_xdg_surface_schedule_configure(self->popup_->base);
-	}
-}
-
-void Popup::handle_destroy(wl_listener* listener, void*) {
-	Popup* self = wl_container_of(listener, self, destroy_);
-	self->owner_->popup_destroyed(self);
-}
-
-void Popup::handle_reposition(wl_listener* listener, void*) {
-	Popup* self = wl_container_of(listener, self, reposition_);
-	self->unconstrain();
-	if(self->popup_->base->initialized)
-		wlr_xdg_surface_schedule_configure(self->popup_->base);
 }
 
 void Popup::unconstrain() {

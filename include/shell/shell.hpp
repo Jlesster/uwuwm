@@ -1,7 +1,9 @@
 #pragma once
 
+#include <wayland-server-core.h>
 #include "config/config.hpp"
 #include "shell/client.hpp"
+#include "shell/ipc.hpp"
 #include "shell/layer_surface.hpp"
 #include "shell/monitor.hpp"
 #include "shell/popup.hpp"
@@ -11,10 +13,15 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+namespace uwuwm::input {
+class Seat;
+}
 
 namespace uwuwm::shell {
 
@@ -28,11 +35,7 @@ public:
 		double sx = 0, sy = 0;
 	};
 	struct Hooks {
-		ClientFn map, unmap, destroy, activate, opened, retitled;
-		std::function<Client*()> focused;
-		std::function<std::pair<double, double>()> cursor_pos;
-		std::function<void(Client*, uint32_t)> request_move;
-		std::function<void(Client*, uint32_t, uint32_t)> request_resize;
+		ClientFn unmap, activate, opened, retitled;
 		std::function<wlr_output*()> default_output;
 		std::function<wlr_box(wlr_output*)> output_box;
 		std::function<void(wlr_layer_surface_v1*)> layer_focus, layer_blur;
@@ -44,16 +47,27 @@ public:
 										 wlr_scene_tree* layer,
 										 const config::Config& cfg);
 
-	~Shell() = default;
+	~Shell() {
+		if(resize_timer_) wl_event_source_remove(resize_timer_);
+	}
 
 	Shell(const Shell&) = delete;
 	Shell& operator=(const Shell&) = delete;
 
 	Hooks hooks;
+	void set_seat(input::Seat* seat) { seat_ = seat; }
+	input::Seat* seat() const { return seat_; }
 
 	Hit hit_test(double x, double y) const;
 
 	void reveal(Client* c);
+
+	void hold_resize(Client* c);
+	void commit_resizes(bool force);
+
+	bool swipe_begin();
+	void swipe_update(double total, double step);
+	bool swipe_end(bool cancelled);
 
 	const config::Config& config() const { return *cfg_; }
 	void apply_config(const config::Config& cfg);
@@ -68,12 +82,14 @@ public:
 	void arrange();
 	void reassign(Client* c);
 	void switch_workspace(size_t idx);
-	void move_to_workspace(Client* c, size_t idx);
+	void move_to_workspace(Client* c, size_t idx, bool follow);
 	void show_workspace(Monitor& m, size_t idx);
 
 	Client* toggle_scratchpad(const std::string& name);
 	void send_to_scratchpad(Client* c, const std::string& name);
 	void release_from_scratchpad(Client* c);
+
+	Client* fullscreen_on(wlr_output* output) const;
 
 	Client* neighbor(Client* from, int dir) const;
 	Client* client_under(double x, double y) const;
@@ -109,26 +125,37 @@ public:
 
 	bool tick_animations();
 
-	static void handle_new_toplevel(wl_listener* listener, void* data);
-	static void handle_new_popup(wl_listener* listener, void* data);
-	static void handle_new_layer_surface(wl_listener* listener, void* data);
-	static void handle_new_decoration(wl_listener* listener, void* data);
-
 private:
 	Shell() = default;
 
+	struct Swipe {
+		Monitor* mon = nullptr;
+		std::optional<size_t> to;
+		int off = 0;
+		double step = 0;
+	} swipe_;
+
 	const config::Config* cfg_ = nullptr;
+	input::Seat* seat_ = nullptr;
 
 	void arrange(Monitor& m);
+	void carry_sticky(Monitor& m, size_t to);
 	void insert(Client* c, Monitor& m, size_t idx, Client* target);
 	void detach(Client* c);
 
 	bool pad_shown(const std::string& name, const Monitor& m) const;
 	void show_pad_client(Client* c, Monitor& m);
 	void hide_client(Client* c, bool animate = false);
+	std::string ipc_state() const;
 
-	static void handle_request_activate(wl_listener* listener, void* data);
-	static void handle_workspace_commit(wl_listener* listener, void* data);
+	void handle_new_toplevel(wlr_xdg_toplevel* toplevel);
+	void handle_new_layer_surface(wlr_layer_surface_v1* surface);
+	void handle_new_decoration(wlr_xdg_toplevel_decoration_v1* deco);
+	void
+	handle_request_activate(wlr_xdg_activation_v1_request_activate_event* ev);
+	void handle_workspace_commit(wlr_ext_workspace_v1_commit_event* ev);
+	void handle_new_dialog(wlr_xdg_dialog_v1* dialog);
+	static int handle_resize_timeout(void* data);
 
 	wlr_scene_tree* layer_for(const Client* c) const;
 	Client* insertion_target(Workspace& ws, Client* exclude);
@@ -144,11 +171,15 @@ private:
 	wlr_scene_tree* sticky_layer_ = nullptr;
 	wlr_scene_tree* unmanaged_layer_ = nullptr;
 	wlr_scene_tree* shell_layers_[4] = {nullptr, nullptr, nullptr, nullptr};
+	wl_event_source* resize_timer_ = nullptr;
+
+	bool resize_armed_ = false;
 
 	std::vector<std::unique_ptr<Popup>> popups_;
 	std::vector<std::unique_ptr<Client>> clients_;
 	std::vector<std::unique_ptr<LayerSurface>> layer_surfaces_;
 	std::vector<std::unique_ptr<Monitor>> monitors_;
+	std::unique_ptr<Ipc> ipc_;
 
 	std::unordered_set<std::string> wanted_;
 
@@ -158,6 +189,7 @@ private:
 	Listener new_decoration_;
 	Listener request_activate_;
 	Listener workspace_commit_;
+	Listener new_dialog_;
 };
 
 }  // namespace uwuwm::shell

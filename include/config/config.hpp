@@ -14,6 +14,20 @@
 
 namespace uwuwm::config {
 
+enum class Gesture : uint32_t {
+	SwipeLeft,
+	SwipeRight,
+	SwipeUp,
+	SwipeDown,
+	SwipeHorizontal,
+	PinchIn,
+	PinchOut
+};
+
+constexpr uint32_t gesture_code(Gesture g, uint32_t fingers) {
+	return 0x10000u | (static_cast<uint32_t>(g) << 8) | fingers;
+}
+
 inline constexpr uint32_t kShift = 1u << 0;
 inline constexpr uint32_t kCtrl = 1u << 2;
 inline constexpr uint32_t kAlt = 1u << 3;
@@ -26,7 +40,8 @@ struct Action {
 	std::string arg;
 	int n = 0;
 	bool locked = false;
-	bool repeating = false;
+	bool repeating = true;
+	bool follow = true;
 };
 
 class Binds {
@@ -39,6 +54,10 @@ public:
 		mouse_[key(mods, button)] = std::move(a);
 	}
 
+	void bind_gesture(uint32_t mods, uint32_t code, Action a) {
+		gestures_[key(mods, code)] = std::move(a);
+	}
+
 	void clear() {
 		keys_.clear();
 		mouse_.clear();
@@ -49,7 +68,7 @@ public:
 	}
 
 	const Action* find_mouse(uint32_t mods, uint32_t button) const {
-		return get(mouse_, mods, button);
+		return get(button >= 0x10000 ? gestures_ : mouse_, mods, button);
 	}
 
 private:
@@ -64,7 +83,12 @@ private:
 		return it == m.end() ? nullptr : &it->second;
 	}
 
-	Map keys_, mouse_;
+	Map keys_, mouse_, gestures_;
+};
+
+struct Pair {
+	int x = 0;
+	int y = 0;
 };
 
 struct OutputRule {
@@ -73,17 +97,15 @@ struct OutputRule {
 		int height = 0;
 		int refresh = 0;
 	};
-	struct Position {
-		int x = 0;
-		int y = 0;
-	};
 	std::string name = "*";
 	bool enabled = true;
 	bool adaptive_sync = true;
 	std::optional<Mode> mode;
 	float scale = 1.0f;
 	wl_output_transform transform = WL_OUTPUT_TRANSFORM_NORMAL;
-	std::optional<Position> position;
+	std::optional<Pair> position;
+	int max_render_time = 0;
+	bool allow_tearing = false;
 };
 
 struct Scratchpad {
@@ -92,10 +114,6 @@ struct Scratchpad {
 };
 
 struct ClientRule {
-	struct Pair {
-		int x = 0;
-		int y = 0;
-	};
 	std::optional<std::regex> app_id, title;
 	std::optional<bool> floating, sticky, focusable, keep_aspect;
 	std::optional<Pair> size, position;
@@ -119,6 +137,7 @@ struct Config {
 	float border_unfocused[4] = {0.22f, 0.22f, 0.30f, 1.0f};
 
 	std::array<int, 4> rounding = {10, 10, 10, 10};
+	std::vector<std::pair<std::string, std::string>> env;
 
 	// input
 	int repeat_rate = 25;

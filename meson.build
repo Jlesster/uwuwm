@@ -1,7 +1,7 @@
 project(
   'uwuwm',
   ['cpp', 'c'],
-  version: '0.1.0',
+  version: '0.1.1',
   default_options: ['cpp_std=c++23', 'warning_level=2'],
 )
 
@@ -18,6 +18,7 @@ sources = [
   'src/config/config.cpp',
   'src/config/watcher.cpp',
   'src/shell/shell.cpp',
+  'src/shell/ipc.cpp',
   'src/lua/runtime.cpp',
   'src/backend/server.cpp',
   'src/backend/capture.cpp',
@@ -122,5 +123,15 @@ install_data(
   rename: 'uwuwm.svg',
 )
 
+install_data(
+  'assets/data/uwuwm-session.target',
+  install_dir: get_option('prefix') / 'lib/systemd/user',
+)
+
+install_data(
+  'assets/data/xdg-desktop-portal.conf',
+  install_dir: '/etc/xdg/xdg-desktop-portal-wlr',
+  rename: 'UwUwm',
+)
 install_data('assets/config.lua', install_dir: '/etc/xdg/uwuwm')
-install_subdir('assets/meta', install_dir: '/etc/xdg/uwuwm/')
+install_subdir('assets/meta', install_dir: '/etc/xdg/uwuwm')

@@ -28,9 +28,8 @@ public:
 		delay_ = delay;
 		wlr_keyboard_set_repeat_info(&wlr_group_->keyboard, rate, delay);
 	}
+	bool consumed(uint32_t code) const { return consumed_.contains(code); }
 
-	static void handle_key(wl_listener* listener, void* data);
-	static void handle_modifiers(wl_listener* listener, void* data);
 	static int handle_repeat(void* data);
 
 private:
@@ -42,6 +41,9 @@ private:
 
 	Listener key_;
 	Listener modifiers_;
+
+	void handle_key(wlr_keyboard_key_event* event);
+	void handle_modifiers();
 
 	void stop_repeat() {
 		repeat_code_ = 0;
