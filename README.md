@@ -96,9 +96,9 @@ Your config lives at `~/.config/uwuwm/config.lua` (or under
 
 ```lua
 uwu.window({
-	border_width = 2,
-	border_focused = "#cba6f7",
-	rounding = 10,
+  border_width = 2,
+  border_focused = "#cba6f7",
+  rounding = 10,
 })
 
 uwu.layout.default = "dwindle"
