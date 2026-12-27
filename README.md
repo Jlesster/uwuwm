@@ -30,14 +30,15 @@ way.
 
 -   **Two layouts:** `dwindle` and `master-stack`, with gaps and smart gaps.
 -   **Soft looks:** rounded corners, pastel borders and smooth animations.
--   **Scratchpads and window rules** to tuck things exactly where they belong.
+-   **Tiling scratchpads and window rules** to tuck things exactly where they
+    belong.
 -   **Lua config** with hot reload, event hooks and LuaLS completion.
 -   **Touchpad gestures**, including workspace swipes that follow your fingers.
 -   **Screen sharing** of a whole output or a single window.
--   **Taskbar friendly:** foreign toplevel management, ext-workspace and a small
-    JSON IPC socket.
+-   **Taskbar friendly:** foreign toplevel management, ext-workspace and a small JSON IPC socket.
 -   **Up to 32 workspaces** (9 by default).
 -   **XWayland**, layer shell, session lock, screencopy and more.
+-   **`uwuctl clients`** to see every window and what your rules can match.
 
 ##   Requirements
 
@@ -94,9 +95,11 @@ Your config lives at `~/.config/uwuwm/config.lua` (or under
 > bring along every key you want to keep.
 
 ```lua
-uwu.window.border_width = 2
-uwu.window.border_focused = "#cba6f7"
-uwu.window.rounding = 10
+uwu.window({
+	border_width = 2,
+	border_focused = "#cba6f7",
+	rounding = 10,
+})
 
 uwu.layout.default = "dwindle"
 uwu.layout.gap = 8
@@ -119,8 +122,11 @@ for i = 1, 9 do
   uwu.bind("super+shift+" .. i, uwu.workspace.move(i))
 end
 
-uwu.scratchpad.define("term", { width = 0.6, height = 0.6, spawn = "wezterm" })
+uwu.scratchpad.define("term", { padding = 64, spawn = "wezterm" })
 uwu.bind("super+s", uwu.scratchpad.toggle("term"))
+
+uwu.bind("super+shift+h", uwu.client.move("left"))
+uwu.bind("super+shift+l", uwu.client.move("right"))
 
 uwu.rule({ app_id = "pavucontrol", float = true })
 ```
@@ -139,6 +145,13 @@ each change:
 ```
 
 `active` counts from 0, and each entry in `workspaces` is a window count.
+
+Send `clients` to get one tab-separated line per window, after which the
+connection closes. `uwuctl` formats this for you:
+
+```bash
+uwuctl clients
+```
 
 ---
 

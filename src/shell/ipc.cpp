@@ -15,8 +15,11 @@
 
 namespace uwuwm::shell {
 
-Ipc::Ipc(wl_event_loop* loop, std::function<std::string()> snapshot)
-	: loop_(loop), snapshot_(std::move(snapshot)) {
+Ipc::Ipc(wl_event_loop* loop,
+		 std::function<std::string()> snapshot,
+		 std::function<std::string()> clients)
+	: loop_(loop), snapshot_(std::move(snapshot)),
+	  clients_(std::move(clients)) {
 	const char* dir = std::getenv("XDG_RUNTIME_DIR");
 	if(!dir) return;
 	path_ = std::string(dir) + "/uwuwm-" + std::to_string(getpid()) + ".sock";
@@ -98,8 +101,13 @@ int Ipc::handle_connect(int fd, uint32_t, void* data) {
 int Ipc::handle_sub(int fd, uint32_t mask, void* data) {
 	auto* self = static_cast<Ipc*>(data);
 	char buf[256];
-	const bool gone = (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) ||
-					  read(fd, buf, sizeof(buf)) == 0;
+
+	const ssize_t n = read(fd, buf, sizeof(buf));
+	const bool asked = n > 0 && std::string_view(buf, n).starts_with("clients");
+	if(asked) send_line(fd, self->clients_());
+	const bool gone =
+		asked || n == 0 || (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR));
+
 	if(!gone) return 0;
 	std::erase_if(self->subs_, [fd](const Sub& s) {
 		if(s.fd != fd) return false;

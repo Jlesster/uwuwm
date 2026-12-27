@@ -209,6 +209,7 @@ void Seat::focus(shell::Client* c, bool raise) {
 		if(raise) c->raise();
 		return;
 	}
+	if(shell_) shell_->raise_children(c);
 
 	if(c == focused_) {
 		if(c && raise) c->raise();
@@ -243,6 +244,12 @@ void Seat::refocus(shell::Client* except) {
 		}
 	}
 	focus(previous_focus(except));
+}
+
+shell::Client* Seat::last_on_pad(const std::string& name) const {
+	for(auto it = mru_.rbegin(); it != mru_.rend(); ++it)
+		if((*it)->pad() == name && (*it)->visible()) return *it;
+	return nullptr;
 }
 
 void Seat::begin_move(shell::Client* c, uint32_t serial) {

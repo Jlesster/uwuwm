@@ -109,12 +109,13 @@ struct OutputRule {
 };
 
 struct Scratchpad {
-	double width = 0.6, height = 0.6;
+	int padding = 48;
 	std::string spawn;
+	bool locked = false;
 };
 
 struct ClientRule {
-	std::optional<std::regex> app_id, title;
+	std::optional<std::regex> app_id, title, initial_app_id, initial_title;
 	std::optional<bool> floating, sticky, focusable, keep_aspect;
 	std::optional<Pair> size, position;
 	std::optional<std::string> scratchpad;
@@ -171,7 +172,10 @@ struct Config {
 	Binds binds;
 
 	std::vector<ClientRule> rules;
-	ClientRule rule_for(const char* app_id, const char* title) const {
+	ClientRule rule_for(const char* app_id,
+						const char* title,
+						const char* initial_app_id,
+						const char* initial_title) const {
 		ClientRule out;
 		auto take = [](auto& dst, const auto& src) {
 			if(src) dst = src;
@@ -179,6 +183,12 @@ struct Config {
 		for(const ClientRule& r : rules) {
 			if(r.app_id && !std::regex_search(app_id, *r.app_id)) continue;
 			if(r.title && !std::regex_search(title, *r.title)) continue;
+			if(r.initial_app_id &&
+			   !std::regex_search(initial_app_id, *r.initial_app_id))
+				continue;
+			if(r.initial_title &&
+			   !std::regex_search(initial_title, *r.initial_title))
+				continue;
 			take(out.floating, r.floating);
 			take(out.sticky, r.sticky);
 			take(out.focusable, r.focusable);

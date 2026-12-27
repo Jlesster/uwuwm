@@ -377,15 +377,22 @@ int monitors_newindex(lua_State* L) {
 	return 0;
 }
 
+std::optional<std::regex>* pattern(config::ClientRule& r, std::string_view k) {
+	if(k == "app_id") return &r.app_id;
+	if(k == "title") return &r.title;
+	if(k == "initial_app_id") return &r.initial_app_id;
+	if(k == "initial_title") return &r.initial_title;
+	return nullptr;
+}
+
 const char* parse_rule(lua_State* L, config::ClientRule& r) {
 	if(const char* err =
 		   each_field(L, 1, [&](std::string_view k) -> const char* {
-			   if(k == "app_id" || k == "title") {
+			   if(auto* re = pattern(r, k)) {
 				   if(lua_type(L, -1) != LUA_TSTRING)
 					   return "app_id/title: expected a string";
 				   try {
-					   (k == "title" ? r.title : r.app_id)
-						   .emplace(lua_tostring(L, -1));
+					   re->emplace(lua_tostring(L, -1));
 				   } catch(const std::regex_error&) {
 					   return "app_id/title: bad regex";
 				   }
@@ -419,7 +426,8 @@ const char* parse_rule(lua_State* L, config::ClientRule& r) {
 			   return nullptr;
 		   }))
 		return err;
-	if(!r.app_id && !r.title) return "needs an app_id or a title";
+	if(!r.app_id && !r.title && !r.initial_app_id && !r.initial_title)
+		return "needs an app_id or a title";
 	return nullptr;
 }
 
@@ -770,11 +778,20 @@ int l_client_toggle(lua_State* L) {
 	return run_on(L, 1, action_name(L), state);
 }
 
+int l_client_move(lua_State* L) {
+	static constexpr const char* dirs[] = {
+		"left", "right", "up", "down", nullptr};
+	const char* dir = dirs[luaL_checkoption(L, 1, nullptr, dirs)];
+	return run_on(L, 2, "move_in_dir", dir);
+}
+
 void push_info(lua_State* L, const ClientInfo& c) {
 	lua_createtable(L, 0, 9);
 	field(L, "id", c.id);
 	field(L, "app_id", c.app_id);
 	field(L, "title", c.title);
+	field(L, "initial_app_id", c.initial_app_id);
+	field(L, "initial_title", c.initial_title);
 	field(L, "workspace", c.workspace + 1);
 	field(L, "floating", c.floating);
 	field(L, "fullscreen", c.fullscreen);
@@ -856,15 +873,18 @@ int l_layout_ratio(lua_State* L) {
 
 const char* parse_scratchpad(lua_State* L, config::Scratchpad& p) {
 	return each_field(L, 2, [&](std::string_view k) -> const char* {
-		if(k == "width" || k == "height") {
+		if(k == "padding") {
 			const lua_Number v = lua_tonumber(L, -1);
-			if(!(v > 0 && v <= 10000)) return "width/height: out of range";
-			(k == "width" ? p.width : p.height) = v;
+			if(!lua_isnumber(L, -1) || !(v >= 0 && v <= 10000))
+				return "padding: expected a number from 0 to 10000";
+			p.padding = static_cast<int>(v);
 		} else if(k == "spawn") {
 			if(lua_type(L, -1) != LUA_TSTRING)
 				return "spawn: expected a string";
 			p.spawn = lua_tostring(L, -1);
-		} else return "unknown key (width, height, spawn)";
+		} else if(k == "locked") {
+			p.locked = lua_toboolean(L, -1);
+		} else return "unknown key (padding, spawn, locked)";
 		return nullptr;
 	});
 }
@@ -965,6 +985,7 @@ void add_actions(lua_State* L, Runtime* rt) {
 	add_deferred(L, rt, "prev", l_action, "focus_prev");
 	add_action(L, rt, "focused", l_client_focused);
 	add_action(L, rt, "list", l_client_list);
+	add_deferred(L, rt, "move", l_client_move);
 	lua_setfield(L, -2, "client");
 
 	lua_getfield(L, -1, "workspace");
@@ -1037,6 +1058,8 @@ ClientInfo snapshot(const shell::Client& c, bool focused) {
 		.app_id = c.app_id(),
 		.title = c.title(),
 		.scratchpad = c.pad(),
+		.initial_app_id = c.initial_app_id(),
+		.initial_title = c.initial_title(),
 		.workspace = c.workspace(),
 		.floating = c.floating(),
 		.fullscreen = c.fullscreen(),

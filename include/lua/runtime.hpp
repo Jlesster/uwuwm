@@ -32,6 +32,7 @@ std::string config_path();
 struct ClientInfo {
 	uint64_t id = 0;
 	std::string app_id, title, scratchpad;
+	std::string initial_app_id, initial_title;
 	size_t workspace = 0;
 	bool floating = false, fullscreen = false;
 	bool focused = false, maximized = false;

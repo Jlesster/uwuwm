@@ -31,6 +31,12 @@ void split(std::vector<Client*>& cs,
 
 }  // namespace
 
+void Layout::swap_clients(Workspace& ws, Client* a, Client* b) {
+	const auto i = std::find(ws.clients.begin(), ws.clients.end(), a);
+	const auto j = std::find(ws.clients.begin(), ws.clients.end(), b);
+	if(i != ws.clients.end() && j != ws.clients.end()) std::iter_swap(i, j);
+}
+
 void MasterStack::adjust_ratio(Workspace& ws, Client* c, float delta) {
 	const auto it = std::find(ws.clients.begin(), ws.clients.end(), c);
 	if(it == ws.clients.end()) return;
@@ -121,6 +127,14 @@ void DwindleLayout::adjust_ratio(Workspace&, Client* c, float delta) {
 	Node* p = it->second->parent;
 	if(p->b.get() == it->second) delta = -delta;
 	p->ratio = std::clamp(p->ratio + delta, 0.1f, 0.9f);
+}
+
+void DwindleLayout::swap_clients(Workspace&, Client* a, Client* b) {
+	const auto i = leaves_.find(a);
+	const auto j = leaves_.find(b);
+	if(i == leaves_.end() || j == leaves_.end()) return;
+	std::swap(i->second->client, j->second->client);
+	std::swap(i->second, j->second);
 }
 
 DwindleLayout::Node* DwindleLayout::last_leaf(Node* n) {

@@ -24,6 +24,7 @@ public:
 	virtual void hint_cursor(double, double) {}
 	virtual void toggle_split(Client*) {}
 	virtual void adjust_ratio(Workspace&, Client*, float) {}
+	virtual void swap_clients(Workspace& ws, Client* a, Client* b);
 	virtual void set_gaps(int g, int og) {
 		gap = g;
 		outer_gap = og;
@@ -55,6 +56,7 @@ public:
 
 	void toggle_split(Client* c) override;
 	void adjust_ratio(Workspace&, Client* c, float delta) override;
+	void swap_clients(Workspace& ws, Client* a, Client* b) override;
 
 private:
 	struct Node {

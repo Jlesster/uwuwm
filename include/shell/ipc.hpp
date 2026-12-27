@@ -10,7 +10,10 @@ namespace uwuwm::shell {
 
 class Ipc {
 public:
-	Ipc(wl_event_loop* loop, std::function<std::string()> snapshot);
+	Ipc(wl_event_loop* loop,
+		std::function<std::string()> snapshot,
+		std::function<std::string()> clients);
+
 	~Ipc();
 	Ipc(const Ipc&) = delete;
 	Ipc& operator=(const Ipc&) = delete;
@@ -31,6 +34,7 @@ private:
 
 	wl_event_loop* loop_;
 	std::function<std::string()> snapshot_;
+	std::function<std::string()> clients_;
 	std::string path_, last_;
 	std::vector<Sub> subs_;
 	int fd_ = -1;
@@ -39,4 +43,3 @@ private:
 };
 
 }  // namespace uwuwm::shell
-

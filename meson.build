@@ -107,6 +107,8 @@ executable(
   install: true,
 )
 
+executable('uwuctl', 'src/uwuctl.cpp', install: true)
+
 install_data(
   'assets/data/uwuwm.desktop',
   install_dir: get_option('datadir') / 'wayland-sessions',

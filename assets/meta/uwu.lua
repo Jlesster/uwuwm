@@ -180,6 +180,8 @@ function uwu.quit() end
 ---@field id integer
 ---@field app_id string
 ---@field title string
+---@field initial_app_id string app_id when the window is first mapped
+---@field initial_title string title when the window is first mapped
 ---@field workspace integer 1-based
 ---@field floating boolean
 ---@field fullscreen boolean
@@ -239,9 +241,17 @@ function uwu.client.focused() end
 ---@return uwu.ClientInfo[]
 function uwu.client.list() end
 
+---Swap a tiled window with its neighbour
+---@param dir "left"|"right"|"up"|"down"
+---@param id? integer
+---@return uwu.Callback
+function uwu.client.move(dir, id) end
+
 ---@class (exact) uwu.Rule
 ---@field app_id? string regex
 ---@field title? string regex
+---@field initial_app_id? string regex, app_id at first map
+---@field initial_title? string regex, title at first map
 ---@field float? boolean
 ---@field sticky? boolean follows you across workspaces
 ---@field focusable? boolean
@@ -256,9 +266,9 @@ function uwu.client.list() end
 function uwu.rule(rule) end
 
 ---@class uwu.ScratchpadOpts
----@field width? number up to 1 is a fraction of the screen, else pixels
----@field height? number
+---@field padding? integer px between the pad and the screen edges (default 48)
 ---@field spawn? string run when toggled while empty
+---@field locked? boolean lock the scratchpad to the declared clients
 
 uwu.scratchpad = {}
 

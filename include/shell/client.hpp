@@ -51,6 +51,7 @@ public:
 	virtual bool wants_float() const = 0;
 	virtual wlr_box preferred_size() const = 0;
 	virtual void refresh_configure() = 0;
+	virtual wlr_surface* parent_surface() const = 0;
 	virtual void refresh_decoration() {}
 	virtual bool ready() const { return true; }
 
@@ -70,11 +71,24 @@ public:
 	float aspect() const { return aspect_; }
 	void set_aspect(float a) { aspect_ = a; }
 
+	bool pad_child() const { return pad_child_; }
+	void set_pad_child(bool on) { pad_child_ = on; }
+
 	const std::string& pad() const { return pad_; }
-	void set_pad(std::string name) { pad_ = std::move(name); }
+	void set_pad(std::string name) {
+		pad_ = std::move(name);
+		pad_child_ = false;
+	}
 	bool locked() const { return locked_; }
 	void set_locked(bool on) { locked_ = on; }
 	bool held() const { return held_; }
+
+	const std::string& initial_app_id() const { return initial_app_id_; }
+	const std::string& initial_title() const { return initial_title_; }
+	void remember_initial() {
+		initial_app_id_ = app_id();
+		initial_title_ = title();
+	}
 
 	Rect fit(Rect r) const {
 		r = constrain(r);
@@ -287,6 +301,7 @@ protected:
 	bool lifted_ = false;
 	bool next_animate_ = false;
 	bool held_ = false;
+	bool pad_child_ = false;
 
 	size_t ws_ = 0;
 	float border_focused_[4] = {};
@@ -296,6 +311,9 @@ protected:
 	int inner_w_ = 0, inner_h_ = 0;
 
 	std::string pad_;
+
+	std::string initial_title_;
+	std::string initial_app_id_;
 
 	Rect box_;
 	Rect home_;
@@ -386,6 +404,9 @@ protected:
 	}
 	wlr_box committed_size() const override {
 		return toplevel_->base->geometry;
+	}
+	wlr_surface* parent_surface() const override {
+		return toplevel_->parent ? toplevel_->parent->base->surface : nullptr;
 	}
 
 private:

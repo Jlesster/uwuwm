@@ -27,6 +27,9 @@ public:
 		wlr_xwayland_surface_configure(
 			xs_, xs_->x, xs_->y, xs_->width, xs_->height);
 	}
+	wlr_surface* parent_surface() const override {
+		return xs_->parent ? xs_->parent->surface : nullptr;
+	}
 
 protected:
 	void configure(int x, int y, int w, int h) override {

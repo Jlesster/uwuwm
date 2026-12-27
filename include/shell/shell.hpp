@@ -15,8 +15,8 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
-#include <utility>
 #include <vector>
 
 namespace uwuwm::input {
@@ -29,6 +29,10 @@ class Shell {
 public:
 	using ClientFn = std::function<void(Client*)>;
 
+	struct Pad {
+		Workspace ws;
+		Monitor* mon = nullptr;
+	};
 	struct Hit {
 		Client* client = nullptr;
 		wlr_surface* surface = nullptr;
@@ -91,7 +95,7 @@ public:
 
 	Client* fullscreen_on(wlr_output* output) const;
 
-	Client* neighbor(Client* from, int dir) const;
+	Client* neighbor(Client* from, int dir);
 	Client* client_under(double x, double y) const;
 	Client* find_client(uint64_t id) const;
 	std::vector<Client*> clients() const;
@@ -102,6 +106,7 @@ public:
 	void set_maximized(Client* c, bool on);
 	void set_floating(Client* c, bool on, bool resize = true);
 	void adjust_ratio(Client* c, float delta);
+	void move_in_direction(Client* c, std::string_view dir);
 
 	void lift(Client* c);
 	void drop(Client* c);
@@ -114,6 +119,8 @@ public:
 	void add_monitor(wlr_output* output);
 	void remove_monitor(wlr_output* output);
 	Monitor* monitor_for(wlr_output* output) const;
+
+	void raise_children(Client* p);
 
 	wlr_scene_tree* unmanaged_layer() const { return unmanaged_layer_; }
 
@@ -143,10 +150,19 @@ private:
 	void insert(Client* c, Monitor& m, size_t idx, Client* target);
 	void detach(Client* c);
 
-	bool pad_shown(const std::string& name, const Monitor& m) const;
-	void show_pad_client(Client* c, Monitor& m);
-	void hide_client(Client* c, bool animate = false);
+	Pad& pad_for(const std::string& name);
+	Workspace* workspace_of(const Client* c);
+	Rect pad_area(const Monitor& m, const std::string& name) const;
+	bool pad_empty(const std::string& name) const;
+	bool pad_admits(const Client* c, const std::string& name) const;
+	void pad_attach(Client* c, Client* target);
+	void arrange_pad(const std::string& name, Pad& p);
+	void show_pad(const std::string& name, Monitor& m);
+	void hide_pad(const std::string& name, bool animate);
+	void hide_if_empty(const std::string& name);
+
 	std::string ipc_state() const;
+	std::string ipc_clients() const;
 
 	void handle_new_toplevel(wlr_xdg_toplevel* toplevel);
 	void handle_new_layer_surface(wlr_layer_surface_v1* surface);
@@ -157,6 +173,7 @@ private:
 	void handle_new_dialog(wlr_xdg_dialog_v1* dialog);
 	static int handle_resize_timeout(void* data);
 
+	Client* parent_of(const Client* c) const;
 	wlr_scene_tree* layer_for(const Client* c) const;
 	Client* insertion_target(Workspace& ws, Client* exclude);
 
@@ -168,6 +185,8 @@ private:
 	wlr_scene_tree* windows_layer_ = nullptr;
 	wlr_scene_tree* fullscreen_layer_ = nullptr;
 	wlr_scene_tree* floating_layer_ = nullptr;
+	wlr_scene_tree* pad_tiled_layer_ = nullptr;
+	wlr_scene_tree* pad_floating_layer_ = nullptr;
 	wlr_scene_tree* sticky_layer_ = nullptr;
 	wlr_scene_tree* unmanaged_layer_ = nullptr;
 	wlr_scene_tree* shell_layers_[4] = {nullptr, nullptr, nullptr, nullptr};
@@ -181,7 +200,7 @@ private:
 	std::vector<std::unique_ptr<Monitor>> monitors_;
 	std::unique_ptr<Ipc> ipc_;
 
-	std::unordered_set<std::string> wanted_;
+	std::unordered_map<std::string, Pad> pads_;
 
 	Listener new_toplevel_;
 	Listener new_popup_;

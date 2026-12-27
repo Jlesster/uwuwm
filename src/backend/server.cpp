@@ -828,6 +828,9 @@ void UwUCore::register_actions() {
 			seat_->cursor()->refresh_pointer();
 		} else if(was_focused) seat_->refocus(c.target);
 	});
+	actions_.add("move_in_dir", [this](const Action& a, const Ctx& c) {
+		shell_->move_in_direction(c.target, a.arg);
+	});
 	actions_.add("move_window", [this](const Action&, const Ctx& c) {
 		if(c.target) seat_->cursor()->begin_move(c.target);
 	});

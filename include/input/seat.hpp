@@ -63,6 +63,7 @@ public:
 
 	shell::Client* focused() const { return focused_; }
 	shell::Client* previous_focus(shell::Client* except = nullptr) const;
+	shell::Client* last_on_pad(const std::string& name) const;
 
 	void begin_move(shell::Client* c, uint32_t serial);
 	void begin_resize(shell::Client* c, uint32_t edges, uint32_t serial);
@@ -150,8 +151,8 @@ private:
 	void restore_cursor_hint();
 
 	void handle_new_input(wlr_input_device* dev);
-	void handle_request_set_cursor(
-		wlr_seat_pointer_request_set_cursor_event* ev);
+	void
+	handle_request_set_cursor(wlr_seat_pointer_request_set_cursor_event* ev);
 	void handle_request_set_shape(
 		wlr_cursor_shape_manager_v1_request_set_shape_event* ev);
 	void handle_request_start_drag(wlr_seat_request_start_drag_event* ev);
