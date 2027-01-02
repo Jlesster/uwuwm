@@ -11,6 +11,7 @@ sources = [
   'src/input/cursor.cpp',
   'src/input/seat.cpp',
   'src/shell/client.cpp',
+  'src/shell/ghost.cpp',
   'src/shell/x_client.cpp',
   'src/shell/layer_surface.cpp',
   'src/shell/popup.cpp',
@@ -103,7 +104,11 @@ executable(
     xcb_icccm,
   ],
   include_directories: includes,
-  cpp_args: ['-I' + compat_dir, '-DWLR_USE_UNSTABLE'],
+  cpp_args: [
+    '-I' + compat_dir,
+    '-DWLR_USE_UNSTABLE',
+    '-DUWUWM_VERSION="' + meson.project_version() + '"',
+  ],
   install: true,
 )
 
@@ -112,6 +117,12 @@ executable('uwuctl', 'src/uwuctl.cpp', install: true)
 install_data(
   'assets/data/uwuwm.desktop',
   install_dir: get_option('datadir') / 'wayland-sessions',
+)
+
+install_data(
+  'assets/data/uwuwm-session',
+  install_dir: get_option('bindir'),
+  install_mode: 'rwxr-xr-x',
 )
 
 install_data(

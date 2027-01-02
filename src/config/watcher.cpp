@@ -4,30 +4,61 @@
 #include <unistd.h>
 #include <wayland-server-core.h>
 #include <filesystem>
+#include <system_error>
 #include <iostream>
 #include <memory>
 #include <string_view>
 
 namespace uwuwm::config {
+namespace {
+bool watch_tree(int fd, const std::filesystem::path& root) {
+	namespace fs = std::filesystem;
+	constexpr uint32_t mask = IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE;
+	if(inotify_add_watch(fd, root.c_str(), mask) < 0) return false;
+
+	std::error_code ec;
+	fs::recursive_directory_iterator it(
+	    root,
+	    fs::directory_options::follow_directory_symlink |
+	        fs::directory_options::skip_permission_denied,
+	    ec);
+
+	for(; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+		std::error_code e;
+		const fs::path& p = it->path();
+		if(it->is_directory(e)) {
+			const bool hidden = p.filename().string().starts_with('.');
+			if(!hidden) inotify_add_watch(fd, p.c_str(), mask);
+			if(hidden || it.depth() >= 3) it.disable_recursion_pending();
+		} else if(it->is_symlink(e) && p.extension() == ".lua") {
+			const fs::path target = fs::canonical(p, e);
+			if(!e) inotify_add_watch(fd, target.parent_path().c_str(), mask);
+		}
+	}
+	return true;
+}
+}  // namespace
 
 std::unique_ptr<Watcher> Watcher::create(wl_event_loop* loop,
-										 const std::string& path,
-										 std::function<void()> on_change) {
+                                         const std::string& path,
+                                         std::function<void()> on_change) {
 	std::unique_ptr<Watcher> w(new Watcher());
-	w->on_change_ = std::move(on_change);
-
 	w->fd_ = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
 	if(w->fd_ < 0) return nullptr;
 
-	const std::string dir = std::filesystem::path(path).parent_path().string();
-	if(inotify_add_watch(
-		   w->fd_, dir.c_str(), IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE) < 0) {
+	const std::filesystem::path dir = std::filesystem::path(path).parent_path();
+	if(!watch_tree(w->fd_, dir)) {
 		std::cerr << "[WARN] can't watch " << dir << std::endl;
 		return nullptr;
 	}
 
+	w->on_change_ = [fd = w->fd_, dir, fn = std::move(on_change)] {
+		watch_tree(fd, dir);
+		fn();
+	};
+
 	w->io_ = wl_event_loop_add_fd(
-		loop, w->fd_, WL_EVENT_READABLE, handle_inotify, w.get());
+	    loop, w->fd_, WL_EVENT_READABLE, handle_inotify, w.get());
 	w->timer_ = wl_event_loop_add_timer(loop, handle_timer, w.get());
 	if(!w->io_ || !w->timer_) return nullptr;
 	return w;
@@ -47,7 +78,8 @@ int Watcher::handle_inotify(int fd, uint32_t, void* data) {
 	while((len = read(fd, buf, sizeof buf)) > 0) {
 		for(char* p = buf; p < buf + len;) {
 			auto* ev = reinterpret_cast<inotify_event*>(p);
-			if(ev->len && std::string_view(ev->name).ends_with(".lua"))
+			if(ev->len && ((ev->mask & IN_ISDIR) ||
+			               std::string_view(ev->name).ends_with(".lua")))
 				wl_event_source_timer_update(self->timer_, 100);
 			p += sizeof(inotify_event) + ev->len;
 		}
@@ -61,4 +93,3 @@ int Watcher::handle_timer(void* data) {
 }
 
 }  // namespace uwuwm::config
-

@@ -129,38 +129,36 @@ struct Config {
 	bool connected = false;
 	bool smart_gaps = false;
 	bool client_decorations = false;
+	bool soft_cursor_focus = false;
+	bool tap_to_click = true;
+	bool natural_scroll = true;
+	bool disable_while_typing = true;
+	bool flat_accel = false;
 
 	int anim_duration = 250;
 	int gap = 8;
 	int outer_gap = 8;
 	int border_width = 2;
-	float border_focused[4] = {0.62f, 0.52f, 0.98f, 1.0f};
-	float border_unfocused[4] = {0.22f, 0.22f, 0.30f, 1.0f};
-
-	std::array<int, 4> rounding = {10, 10, 10, 10};
-	std::vector<std::pair<std::string, std::string>> env;
-
-	// input
 	int repeat_rate = 25;
 	int repeat_delay = 250;
-	bool soft_cursor_focus = false;
+	int cursor_size = 24;
+	size_t workspaces = 9;
+	float border_focused[4] = {0.62f, 0.52f, 0.98f, 1.0f};
+	float border_unfocused[4] = {0.22f, 0.22f, 0.30f, 1.0f};
+	double accel_speed = 0.0;
 
 	std::string kb_layout;
 	std::string kb_variant;
 	std::string kb_options;
-
-	bool tap_to_click = true;
-	bool natural_scroll = true;
-	bool disable_while_typing = true;
-	double accel_speed = 0.0;
-	bool flat_accel = false;
-
-	// workspaces
-	size_t workspaces = 9;
+	std::string cursor_theme;
 	std::string default_layout = "dwindle";
 
+	std::array<int, 4> rounding = {10, 10, 10, 10};
+
+	std::vector<std::pair<std::string, std::string>> env;
 	std::vector<std::string> autostart;
 	std::vector<OutputRule> outputs;
+
 	const OutputRule* output_rule(std::string_view name) const {
 		const OutputRule* fallback = nullptr;
 		for(const OutputRule& r : outputs) {
@@ -173,9 +171,9 @@ struct Config {
 
 	std::vector<ClientRule> rules;
 	ClientRule rule_for(const char* app_id,
-						const char* title,
-						const char* initial_app_id,
-						const char* initial_title) const {
+	                    const char* title,
+	                    const char* initial_app_id,
+	                    const char* initial_title) const {
 		ClientRule out;
 		auto take = [](auto& dst, const auto& src) {
 			if(src) dst = src;

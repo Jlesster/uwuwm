@@ -13,8 +13,8 @@
 namespace uwuwm::input {
 
 std::unique_ptr<Seat> Seat::create(wl_display* display,
-								   wlr_backend* backend,
-								   wlr_output_layout* layout) {
+                                   wlr_backend* backend,
+                                   wlr_output_layout* layout) {
 	std::unique_ptr<Seat> s(new Seat());
 
 	s->seat_ = wlr_seat_create(display, "seat_uwu");
@@ -32,48 +32,48 @@ std::unique_ptr<Seat> Seat::create(wl_display* display,
 	auto constrain = [x](void*) { x->update_constraint(); };
 
 	s->new_input_.connect(
-		&backend->events.new_input, x, &Seat::handle_new_input);
+	    &backend->events.new_input, x, &Seat::handle_new_input);
 
 	s->request_set_cursor_.connect(&s->seat_->events.request_set_cursor,
-								   x,
-								   &Seat::handle_request_set_cursor);
+	                               x,
+	                               &Seat::handle_request_set_cursor);
 	s->request_set_selection_.connect(
-		&s->seat_->events.request_set_selection, [x](void* d) {
-			auto* ev = static_cast<wlr_seat_request_set_selection_event*>(d);
-			wlr_seat_set_selection(x->seat_, ev->source, ev->serial);
-		});
+	    &s->seat_->events.request_set_selection, [x](void* d) {
+		    auto* ev = static_cast<wlr_seat_request_set_selection_event*>(d);
+		    wlr_seat_set_selection(x->seat_, ev->source, ev->serial);
+	    });
 	s->request_set_primary_selection_.connect(
-		&s->seat_->events.request_set_primary_selection, [x](void* d) {
-			auto* ev =
-				static_cast<wlr_seat_request_set_primary_selection_event*>(d);
-			wlr_seat_set_primary_selection(x->seat_, ev->source, ev->serial);
-		});
+	    &s->seat_->events.request_set_primary_selection, [x](void* d) {
+		    auto* ev =
+		        static_cast<wlr_seat_request_set_primary_selection_event*>(d);
+		    wlr_seat_set_primary_selection(x->seat_, ev->source, ev->serial);
+	    });
 
 	wlr_cursor_shape_manager_v1* shape_mgr =
-		wlr_cursor_shape_manager_v1_create(display, 1);
+	    wlr_cursor_shape_manager_v1_create(display, 1);
 	if(!shape_mgr) return nullptr;
 
 	s->relative_ = wlr_relative_pointer_manager_v1_create(display);
 	if(!s->relative_) return nullptr;
 
 	s->request_set_shape_.connect(&shape_mgr->events.request_set_shape,
-								  x,
-								  &Seat::handle_request_set_shape);
+	                              x,
+	                              &Seat::handle_request_set_shape);
 
 	s->request_start_drag_.connect(&s->seat_->events.request_start_drag,
-								   x,
-								   &Seat::handle_request_start_drag);
+	                               x,
+	                               &Seat::handle_request_start_drag);
 	s->start_drag_.connect(
-		&s->seat_->events.start_drag, x, &Seat::handle_start_drag);
+	    &s->seat_->events.start_drag, x, &Seat::handle_start_drag);
 
 	s->constraints_ = wlr_pointer_constraints_v1_create(display);
 	if(!s->constraints_) return nullptr;
 	s->new_constraint_.connect(&s->constraints_->events.new_constraint,
-							   constrain);
+	                           constrain);
 	s->pointer_focus_.connect(&s->seat_->pointer_state.events.focus_change,
-							  constrain);
+	                          constrain);
 	s->keyboard_focus_.connect(&s->seat_->keyboard_state.events.focus_change,
-							   constrain);
+	                           constrain);
 
 	return s;
 }
@@ -84,7 +84,7 @@ Seat::~Seat() {
 }
 
 static void configure_pointer(wlr_input_device* dev,
-							  const config::Config& cfg) {
+                              const config::Config& cfg) {
 	if(!wlr_input_device_is_libinput(dev)) return;
 	libinput_device* d = wlr_libinput_get_device_handle(dev);
 
@@ -95,25 +95,25 @@ static void configure_pointer(wlr_input_device* dev,
 	if(!touchpad) {
 		if(libinput_device_config_accel_is_available(d))
 			libinput_device_config_accel_set_profile(
-				d,
-				cfg.flat_accel
-					? LIBINPUT_CONFIG_ACCEL_PROFILE_FLAT
+			    d,
+			    cfg.flat_accel
+			        ? LIBINPUT_CONFIG_ACCEL_PROFILE_FLAT
 					: libinput_device_config_accel_get_default_profile(d));
 		return;
 	}
 
 	libinput_device_config_tap_set_enabled(d,
-										   cfg.tap_to_click
-											   ? LIBINPUT_CONFIG_TAP_ENABLED
+	                                       cfg.tap_to_click
+	                                           ? LIBINPUT_CONFIG_TAP_ENABLED
 											   : LIBINPUT_CONFIG_TAP_DISABLED);
 	if(libinput_device_config_scroll_has_natural_scroll(d))
 		libinput_device_config_scroll_set_natural_scroll_enabled(
-			d, cfg.natural_scroll);
+		    d, cfg.natural_scroll);
 	if(libinput_device_config_dwt_is_available(d))
 		libinput_device_config_dwt_set_enabled(
-			d,
-			cfg.disable_while_typing ? LIBINPUT_CONFIG_DWT_ENABLED
-									 : LIBINPUT_CONFIG_DWT_DISABLED);
+		    d,
+		    cfg.disable_while_typing ? LIBINPUT_CONFIG_DWT_ENABLED
+			                         : LIBINPUT_CONFIG_DWT_DISABLED);
 }
 
 void Seat::apply_config(const config::Config& cfg) {
@@ -122,12 +122,16 @@ void Seat::apply_config(const config::Config& cfg) {
 		kb_->set_repeat(cfg.repeat_rate, cfg.repeat_delay);
 		kb_->set_keymap(cfg);
 	}
-	if(cursor_) cursor_->soft_cursor_focus = cfg.soft_cursor_focus;
+	if(cursor_) {
+		cursor_->soft_cursor_focus = cfg.soft_cursor_focus;
+		cursor_->set_theme(cfg.cursor_theme, cfg.cursor_size);
+	}
 	for(auto& p : pointers_) {
 		if(p->dev->type == WLR_INPUT_DEVICE_KEYBOARD)
 			wlr_keyboard_set_keymap(wlr_keyboard_from_input_device(p->dev),
-									kb_->group()->keyboard.keymap);
-		else configure_pointer(p->dev, cfg);
+			                        kb_->group()->keyboard.keymap);
+		else
+			configure_pointer(p->dev, cfg);
 	}
 }
 
@@ -137,30 +141,35 @@ void Seat::lock(wlr_surface* surface) {
 	wlr_seat_keyboard_end_grab(seat_);
 	wlr_seat_pointer_end_grab(seat_);
 	wlr_seat_pointer_clear_focus(seat_);
-	if(surface) keyboard_enter(surface);
-	else wlr_seat_keyboard_notify_clear_focus(seat_);
+	if(surface)
+		keyboard_enter(surface);
+	else
+		wlr_seat_keyboard_notify_clear_focus(seat_);
 }
 
 void Seat::unlock() {
 	locked_ = false;
 	lock_surface_ = nullptr;
-	if(focused_) keyboard_enter(focused_->surface());
-	else wlr_seat_keyboard_notify_clear_focus(seat_);
+	if(focused_)
+		keyboard_enter(focused_->surface());
+	else
+		wlr_seat_keyboard_notify_clear_focus(seat_);
 }
 
 void Seat::handle_new_input(wlr_input_device* dev) {
 	switch(dev->type) {
-		case WLR_INPUT_DEVICE_KEYBOARD:
-			kb_->add(wlr_keyboard_from_input_device(dev));
-			wlr_seat_set_keyboard(seat_, &kb_->group()->keyboard);
-			caps_ |= WL_SEAT_CAPABILITY_KEYBOARD;
-			break;
-		case WLR_INPUT_DEVICE_POINTER:
-			if(cfg_) configure_pointer(dev, *cfg_);
-			cursor_->attach(dev);
-			caps_ |= WL_SEAT_CAPABILITY_POINTER;
-			break;
-		default: return;
+	case WLR_INPUT_DEVICE_KEYBOARD:
+		kb_->add(wlr_keyboard_from_input_device(dev));
+		wlr_seat_set_keyboard(seat_, &kb_->group()->keyboard);
+		caps_ |= WL_SEAT_CAPABILITY_KEYBOARD;
+		break;
+	case WLR_INPUT_DEVICE_POINTER:
+		if(cfg_) configure_pointer(dev, *cfg_);
+		cursor_->attach(dev);
+		caps_ |= WL_SEAT_CAPABILITY_POINTER;
+		break;
+	default:
+		return;
 	}
 	auto p = std::make_unique<Pointer>();
 	p->dev = dev;
@@ -184,7 +193,7 @@ void Seat::keyboard_enter(wlr_surface* surface) {
 
 static bool is_exclusive(const wlr_layer_surface_v1* l) {
 	return l && l->current.keyboard_interactive ==
-					ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE;
+	                ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE;
 }
 
 void Seat::focus_layer(wlr_layer_surface_v1* l) {
@@ -196,8 +205,10 @@ void Seat::focus_layer(wlr_layer_surface_v1* l) {
 void Seat::blur_layer(wlr_layer_surface_v1* l) {
 	if(!l || l != layer_focus_) return;
 	layer_focus_ = nullptr;
-	if(focused_) keyboard_enter(focused_->surface());
-	else if(!locked_) wlr_seat_keyboard_notify_clear_focus(seat_);
+	if(focused_)
+		keyboard_enter(focused_->surface());
+	else if(!locked_)
+		wlr_seat_keyboard_notify_clear_focus(seat_);
 }
 
 void Seat::blur_layer_on_demand() {
@@ -273,13 +284,13 @@ shell::Client* Seat::previous_focus(shell::Client* except) const {
 }
 
 void Seat::handle_request_set_cursor(
-	wlr_seat_pointer_request_set_cursor_event* ev) {
+    wlr_seat_pointer_request_set_cursor_event* ev) {
 	if(seat_->pointer_state.focused_client == ev->seat_client)
 		cursor_->set_surface(ev->surface, ev->hotspot_x, ev->hotspot_y);
 }
 
 void Seat::handle_request_set_shape(
-	wlr_cursor_shape_manager_v1_request_set_shape_event* ev) {
+    wlr_cursor_shape_manager_v1_request_set_shape_event* ev) {
 	if(ev->device_type != WLR_CURSOR_SHAPE_MANAGER_V1_DEVICE_TYPE_POINTER)
 		return;
 	if(seat_->pointer_state.focused_client != ev->seat_client) return;
@@ -289,7 +300,8 @@ void Seat::handle_request_set_shape(
 void Seat::handle_request_start_drag(wlr_seat_request_start_drag_event* ev) {
 	if(wlr_seat_validate_pointer_grab_serial(seat_, ev->origin, ev->serial))
 		wlr_seat_start_pointer_drag(seat_, ev->drag, ev->serial);
-	else wlr_data_source_destroy(ev->drag->source);
+	else
+		wlr_data_source_destroy(ev->drag->source);
 }
 
 void Seat::handle_start_drag(wlr_drag* drag) {
@@ -313,7 +325,7 @@ void Seat::update_constraint() {
 	if(ptr && kb &&
 	   wlr_surface_get_root_surface(ptr) == wlr_surface_get_root_surface(kb))
 		wanted = wlr_pointer_constraints_v1_constraint_for_surface(
-			constraints_, ptr, seat_);
+		    constraints_, ptr, seat_);
 	if(wanted == active_) return;
 
 	if(active_) {

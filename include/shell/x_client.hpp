@@ -19,13 +19,29 @@ public:
 	void close() override { wlr_xwayland_surface_close(xs_); }
 	Rect constrain(Rect r) const override;
 	bool wants_fullscreen() const override { return xs_->fullscreen; }
-	bool wants_float() const override { return xs_->parent || xs_->modal; }
+
+	// needs <algorithm> and the wlroots xwayland header
+	bool wants_float() const override {
+		if(xs_->modal || xs_->parent) return true;
+
+		for(auto type : {WLR_XWAYLAND_NET_WM_WINDOW_TYPE_DIALOG,
+		                 WLR_XWAYLAND_NET_WM_WINDOW_TYPE_SPLASH,
+		                 WLR_XWAYLAND_NET_WM_WINDOW_TYPE_UTILITY,
+		                 WLR_XWAYLAND_NET_WM_WINDOW_TYPE_TOOLBAR})
+			if(wlr_xwayland_surface_has_window_type(xs_, type)) return true;
+
+		// fixed size on either axis
+		const auto* h = xs_->size_hints;
+		return h && ((h->min_width > 0 && h->min_width == h->max_width) ||
+		             (h->min_height > 0 && h->min_height == h->max_height));
+	}
+
 	wlr_box preferred_size() const override {
 		return {xs_->x, xs_->y, xs_->width, xs_->height};
 	}
 	void refresh_configure() override {
 		wlr_xwayland_surface_configure(
-			xs_, xs_->x, xs_->y, xs_->width, xs_->height);
+		    xs_, xs_->x, xs_->y, xs_->width, xs_->height);
 	}
 	wlr_surface* parent_surface() const override {
 		return xs_->parent ? xs_->parent->surface : nullptr;

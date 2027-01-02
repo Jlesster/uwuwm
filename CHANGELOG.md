@@ -4,6 +4,42 @@ All notable changes to uwuwm are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/) (pre-1.0: minor bumps may break things).
 
+## [0.1.3] - 2027-01-02
+
+Windows now fade when they close or get covered, resizes no longer stretch
+stale contents, and the cursor theme is configurable from Lua.
+
+### Added
+
+- `uwu.cursor(theme, size)` to set the cursor theme, including for XWayland
+  and user services.
+- Close and cover animations for windows.
+- Logging to `~/.local/state/uwuwm/uwuwm.log` (or under `$XDG_STATE_HOME`),
+  keeping the previous run as `uwuwm.log.old`.
+- A startup banner with the version, PID and log path.
+- Config hot reload now watches subfolders and symlinked Lua files.
+- A `uwuwm-session` script, installed alongside the compositor.
+
+### Changed
+
+- **Breaking:** `uwu.scratchpad.send(name)` is removed. Use
+  `uwu.workspace.move(name)`.
+- A new window from the same app as the focused scratchpad window opens
+  floating in that scratchpad.
+- Resizing shows a snapshot of the old contents until the app catches up.
+- A lone tiled window can no longer be maximised.
+- Session startup and shutdown go through `uwuwm-session`.
+- XWayland dialogs, splash screens, utility windows, toolbars and fixed-size
+  windows now open floating.
+
+### Fixed
+
+- Scratchpad rules now apply to apps that set their title or app ID within 5s
+  of opening.
+- Toggling a visible, empty scratchpad runs its `spawn` command instead of
+  hiding it.
+- `DBUS_SESSION_BUS_ADDRESS` is filled in from `XDG_RUNTIME_DIR` when unset.
+
 ## [0.1.2] - 2026-12-27
 
 ### Added
@@ -108,6 +144,7 @@ Lua.
 - The built-in defaults assume `wezterm`, a `gb` keyboard layout and a
   1920x1080@144 adaptive-sync output. Override them in your config.
 
+[0.1.3]: https://github.com/Jlesster/uwuwm/releases/tag/v0.1.3
 [0.1.2]: https://github.com/Jlesster/uwuwm/releases/tag/v0.1.2
 [0.1.1]: https://github.com/Jlesster/uwuwm/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Jlesster/uwuwm/releases/tag/v0.1.0

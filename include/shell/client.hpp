@@ -2,6 +2,7 @@
 
 #include "config/config.hpp"
 #include "shell/rect.hpp"
+#include "shell/ghost.hpp"
 #include "shell/task_handle.hpp"
 #include "wayland/listener.hpp"
 #include "wayland/wayland_headers.hpp"
@@ -71,6 +72,11 @@ public:
 	float aspect() const { return aspect_; }
 	void set_aspect(float a) { aspect_ = a; }
 
+	void set_covered(bool covered);
+	bool tick_fade(std::chrono::steady_clock::time_point now, bool blocked);
+	std::unique_ptr<Ghost> close_ghost(Tween& t);
+	void reset_fade();
+
 	bool pad_child() const { return pad_child_; }
 	void set_pad_child(bool on) { pad_child_ = on; }
 
@@ -89,6 +95,8 @@ public:
 		initial_app_id_ = app_id();
 		initial_title_ = title();
 	}
+
+	std::chrono::steady_clock::time_point mapped_at{};
 
 	Rect fit(Rect r) const {
 		r = constrain(r);
@@ -115,13 +123,15 @@ public:
 	void set_geometry(Rect r, bool animate = true);
 	void set_fullscreen_geometry(const Rect& r) {
 		settle();
-		const Rect from = drawn();
-		anim_.active = false;
-		inner_w_ = r.w;
-		inner_h_ = r.h;
-		configure(r.x, r.y, r.w, r.h);
-		paint();
-		start_animation(from, r);
+		stage(r, true);
+	}
+
+	bool moving() const { return anim_.active || (held_ && next_ != drawn()); }
+	void drop_snapshot() {
+		if(!snap_) return;
+		wlr_scene_node_destroy(&snap_->node);
+		snap_ = nullptr;
+		set_content_opacity(1.0f);
 	}
 
 	bool leaving() const { return leaving_; }
@@ -166,8 +176,10 @@ public:
 	void set_maximized(bool on) {
 		if(maximized_ == on) return;
 		if(floating_) {
-			if(on) restore_box_ = box_;
-			else box_ = restore_box_;
+			if(on)
+				restore_box_ = box_;
+			else
+				box_ = restore_box_;
 		}
 		maximized_ = on;
 		send_maximized(on);
@@ -184,7 +196,7 @@ public:
 		box_.x = x;
 		box_.y = y;
 		wlr_scene_node_set_position(
-			&tree_->node, x + border_width(), y + border_width());
+		    &tree_->node, x + border_width(), y + border_width());
 		sync_position(x + border_width(), y + border_width());
 	}
 
@@ -227,7 +239,8 @@ public:
 	}
 
 	void repaint() {
-		if(mapped_ && tree_->node.enabled) paint();
+		if(!mapped_ || !tree_->node.enabled) return;
+		if(anim_.active || snap_ || floating_) paint();
 	}
 
 protected:
@@ -243,6 +256,12 @@ protected:
 	virtual void sync_position(int, int) {}
 	virtual void request_size(int, int) {}
 	void apply(const Rect& r, bool animate);
+	void stage(const Rect& r, bool animate);
+	void take_snapshot();
+	void set_content_opacity(float a);
+
+	static void
+	snapshot_buffer(wlr_scene_buffer* buf, int x, int y, void* data);
 
 	bool init_tree(wlr_scene_tree* parent);
 	void init_borders();
@@ -278,15 +297,8 @@ protected:
 
 	void start_animation(Rect from, const Rect& to);
 
-	Shell* owner_ = nullptr;
-	Monitor* monitor_ = nullptr;
-	wlr_scene_tree* tree_ = nullptr;
-	wlr_scene_tree* content_ = nullptr;
-	wlr_scene_rect* border_ = nullptr;
-	fx_corner_radii radii_{};
-
-	static inline uint64_t next_id_ = 1;
-	const uint64_t id_ = next_id_++;
+	void show_body(bool on);
+	std::unique_ptr<Ghost> make_ghost();
 
 	bool bare_ = false;
 	bool mapped_ = false;
@@ -302,18 +314,23 @@ protected:
 	bool next_animate_ = false;
 	bool held_ = false;
 	bool pad_child_ = false;
+	bool covered_ = false;
 
+	static inline uint64_t next_id_ = 1;
+	const uint64_t id_ = next_id_++;
 	size_t ws_ = 0;
 	float border_focused_[4] = {};
 	float border_unfocused_[4] = {};
 	float aspect_ = 0;
 	int border_width_ = 2;
 	int inner_w_ = 0, inner_h_ = 0;
+	int snap_w_ = 0, snap_h_ = 0;
 
 	std::string pad_;
-
 	std::string initial_title_;
 	std::string initial_app_id_;
+
+	std::unique_ptr<Ghost> ghost_;
 
 	Rect box_;
 	Rect home_;
@@ -321,6 +338,16 @@ protected:
 	Rect max_area_{};
 	Rect restore_box_{};
 	Rect next_{};
+
+	Tween fade_;
+
+	Shell* owner_ = nullptr;
+	Monitor* monitor_ = nullptr;
+	wlr_scene_tree* tree_ = nullptr;
+	wlr_scene_tree* snap_ = nullptr;
+	wlr_scene_tree* content_ = nullptr;
+	wlr_scene_rect* border_ = nullptr;
+	fx_corner_radii radii_{};
 };
 
 class XdgClient : public Client {
@@ -351,8 +378,8 @@ public:
 	bool wants_float() const override {
 		const auto& s = toplevel_->current;
 		const bool fixed = s.min_width > 0 && s.min_height > 0 &&
-						   s.min_width == s.max_width &&
-						   s.min_height == s.max_height;
+		                   s.min_width == s.max_width &&
+		                   s.min_height == s.max_height;
 		return dialog_ || toplevel_->parent || fixed;
 	}
 	wlr_box preferred_size() const override {
@@ -395,8 +422,8 @@ protected:
 	void send_tiled(bool) override {
 		if(toplevel_->base->initialized)
 			wlr_xdg_toplevel_set_tiled(toplevel_,
-									   WLR_EDGE_TOP | WLR_EDGE_BOTTOM |
-										   WLR_EDGE_LEFT | WLR_EDGE_RIGHT);
+			                           WLR_EDGE_TOP | WLR_EDGE_BOTTOM |
+			                               WLR_EDGE_LEFT | WLR_EDGE_RIGHT);
 	}
 	wlr_box clip_box() const override {
 		const wlr_box& geo = toplevel_->base->geometry;
@@ -411,7 +438,7 @@ protected:
 
 private:
 	XdgClient(Shell* owner, wlr_xdg_toplevel* toplevel)
-		: Client(owner), toplevel_(toplevel) {}
+	    : Client(owner), toplevel_(toplevel) {}
 
 	void apply_decoration_mode();
 	void handle_map();

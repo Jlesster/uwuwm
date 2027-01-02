@@ -23,33 +23,33 @@ std::unique_ptr<Cursor> Cursor::create(Seat* owner, wlr_output_layout* layout) {
 	wlr_cursor_set_xcursor(c->cursor_, c->xcursor_mgr_, "default");
 
 	c->motion_.connect(
-		&c->cursor_->events.motion, c.get(), &Cursor::handle_motion);
+	    &c->cursor_->events.motion, c.get(), &Cursor::handle_motion);
 	c->motion_absolute_.connect(&c->cursor_->events.motion_absolute,
-								c.get(),
-								&Cursor::handle_motion_absolute);
+	                            c.get(),
+	                            &Cursor::handle_motion_absolute);
 	c->button_.connect(
-		&c->cursor_->events.button, c.get(), &Cursor::handle_button);
+	    &c->cursor_->events.button, c.get(), &Cursor::handle_button);
 	c->axis_.connect(&c->cursor_->events.axis, c.get(), &Cursor::handle_axis);
 	c->frame_.connect(
-		&c->cursor_->events.frame, c.get(), &Cursor::handle_frame);
+	    &c->cursor_->events.frame, c.get(), &Cursor::handle_frame);
 	c->swipe_begin_.connect(
-		&c->cursor_->events.swipe_begin, c.get(), &Cursor::handle_swipe_begin);
+	    &c->cursor_->events.swipe_begin, c.get(), &Cursor::handle_swipe_begin);
 	c->swipe_update_.connect(&c->cursor_->events.swipe_update,
-							 c.get(),
-							 &Cursor::handle_swipe_update);
+	                         c.get(),
+	                         &Cursor::handle_swipe_update);
 	c->swipe_end_.connect(
-		&c->cursor_->events.swipe_end, c.get(), &Cursor::handle_swipe_end);
+	    &c->cursor_->events.swipe_end, c.get(), &Cursor::handle_swipe_end);
 	c->pinch_begin_.connect(
-		&c->cursor_->events.pinch_begin, c.get(), &Cursor::handle_pinch_begin);
+	    &c->cursor_->events.pinch_begin, c.get(), &Cursor::handle_pinch_begin);
 	c->pinch_update_.connect(&c->cursor_->events.pinch_update,
-							 c.get(),
-							 &Cursor::handle_pinch_update);
+	                         c.get(),
+	                         &Cursor::handle_pinch_update);
 	c->pinch_end_.connect(
-		&c->cursor_->events.pinch_end, c.get(), &Cursor::handle_pinch_end);
+	    &c->cursor_->events.pinch_end, c.get(), &Cursor::handle_pinch_end);
 	c->hold_begin_.connect(
-		&c->cursor_->events.hold_begin, c.get(), &Cursor::handle_hold_begin);
+	    &c->cursor_->events.hold_begin, c.get(), &Cursor::handle_hold_begin);
 	c->hold_end_.connect(
-		&c->cursor_->events.hold_end, c.get(), &Cursor::handle_hold_end);
+	    &c->cursor_->events.hold_end, c.get(), &Cursor::handle_hold_end);
 
 	return c;
 }
@@ -72,6 +72,30 @@ Cursor::~Cursor() {
 	if(cursor_) wlr_cursor_destroy(cursor_);
 }
 
+void Cursor::set_theme(const std::string& theme, int size) {
+	if(theme == theme_ && size == size_) return;
+	wlr_xcursor_manager* next = wlr_xcursor_manager_create(
+	    theme.empty() ? nullptr : theme.c_str(), size);
+	if(!next) return;
+
+	// drop wlr_cursor's reference to the old manager before freeing it
+	wlr_cursor_unset_image(cursor_);
+	wlr_cursor_set_xcursor(cursor_, next, "default");
+	wlr_xcursor_manager_destroy(xcursor_mgr_);
+	xcursor_mgr_ = next;
+	theme_ = theme;
+	size_ = size;
+
+	// leave and re-enter so the client under the pointer sets its cursor again
+	wlr_seat* seat = owner_->wlr();
+	if(grab_ == Grab::None && !owner_->dragging() &&
+	   seat->pointer_state.button_count == 0) {
+		wlr_seat_pointer_clear_focus(seat);
+		wlr_seat_pointer_notify_frame(seat);
+		refresh_pointer();
+	}
+}
+
 void Cursor::attach(wlr_input_device* dev) {
 	wlr_cursor_attach_input_device(cursor_, dev);
 }
@@ -89,7 +113,7 @@ void Cursor::process_motion(uint32_t time) {
 	if(ps.button_count > 0 && !owner_->dragging() && down_ &&
 	   ps.focused_surface == down_) {
 		wlr_seat_pointer_notify_motion(
-			seat, time, cursor_->x - down_x_, cursor_->y - down_y_);
+		    seat, time, cursor_->x - down_x_, cursor_->y - down_y_);
 		return;
 	}
 
@@ -173,23 +197,23 @@ void Cursor::handle_button(wlr_pointer_button_event* ev) {
 	if(grab_ != Grab::None) {
 		if(ev->state == WL_POINTER_BUTTON_STATE_RELEASED) {
 			wlr_seat_pointer_notify_button(
-				seat, ev->time_msec, ev->button, ev->state);
+			    seat, ev->time_msec, ev->button, ev->state);
 			end_grab();
 		}
 		return;
 	}
 
 	const bool first_press = ev->state == WL_POINTER_BUTTON_STATE_PRESSED &&
-							 seat->pointer_state.button_count == 0;
+	                         seat->pointer_state.button_count == 0;
 	if(first_press) process_motion(ev->time_msec);
 
 	if(ev->state == WL_POINTER_BUTTON_STATE_PRESSED) {
 		auto hit = owner_->hit_test(cursor_->x, cursor_->y);
 
 		wlr_layer_surface_v1* layer =
-			hit.surface ? wlr_layer_surface_v1_try_from_wlr_surface(
-							  wlr_surface_get_root_surface(hit.surface))
-						: nullptr;
+		    hit.surface ? wlr_layer_surface_v1_try_from_wlr_surface(
+		                      wlr_surface_get_root_surface(hit.surface))
+			            : nullptr;
 		if(layer && layer->current.keyboard_interactive)
 			owner_->focus_layer(layer);
 		if(hit.client) {
@@ -211,15 +235,17 @@ void Cursor::handle_button(wlr_pointer_button_event* ev) {
 	}
 
 	wlr_seat_pointer_notify_button(
-		owner_->wlr(), ev->time_msec, ev->button, ev->state);
+	    owner_->wlr(), ev->time_msec, ev->button, ev->state);
 }
 
 void Cursor::begin_grab(shell::Client* c, Grab mode, uint32_t edges) {
 	shell::Shell* shell = owner_->shell();
 	if(!shell || c->fullscreen() || c->maximized()) return;
 	if(!c->floating()) {
-		if(mode == Grab::Move) shell->lift(c);
-		else shell->set_floating(c, true, false);
+		if(mode == Grab::Move)
+			shell->lift(c);
+		else
+			shell->set_floating(c, true, false);
 	}
 
 	grab_ = mode;
@@ -229,12 +255,13 @@ void Cursor::begin_grab(shell::Client* c, Grab mode, uint32_t edges) {
 	grab_box_ = c->box();
 	grab_edges_ = 0;
 	if(mode == Grab::Resize) {
-		if(edges) grab_edges_ = edges;
+		if(edges)
+			grab_edges_ = edges;
 		else {
 			const double mx = grab_box_.x + grab_box_.w / 2.0;
 			const double my = grab_box_.y + grab_box_.h / 2.0;
 			grab_edges_ = (cursor_->x < mx ? WLR_EDGE_LEFT : WLR_EDGE_RIGHT) |
-						  (cursor_->y < my ? WLR_EDGE_TOP : WLR_EDGE_BOTTOM);
+			              (cursor_->y < my ? WLR_EDGE_TOP : WLR_EDGE_BOTTOM);
 		}
 	}
 	wlr_seat_pointer_clear_focus(owner_->wlr());
@@ -243,13 +270,15 @@ void Cursor::begin_grab(shell::Client* c, Grab mode, uint32_t edges) {
 void Cursor::update_grab() {
 	if(grab_ == Grab::Move) {
 		grab_client_->move_to(
-			grab_box_.x + static_cast<int>(cursor_->x - grab_cx_),
-			grab_box_.y + static_cast<int>(cursor_->y - grab_cy_));
+		    grab_box_.x + static_cast<int>(cursor_->x - grab_cx_),
+		    grab_box_.y + static_cast<int>(cursor_->y - grab_cy_));
 		return;
 	}
 	resize_pending_ = true;
-	if(auto* m = grab_client_->monitor()) wlr_output_schedule_frame(m->output);
-	else flush_resize();
+	if(auto* m = grab_client_->monitor())
+		wlr_output_schedule_frame(m->output);
+	else
+		flush_resize();
 }
 
 void Cursor::flush_resize(bool force) {
@@ -285,8 +314,10 @@ void Cursor::flush_resize(bool force) {
 void Cursor::end_grab() {
 	flush_resize(true);
 	if(shell::Shell* shell = owner_->shell(); shell && grab_client_) {
-		if(grab_client_->lifted()) shell->drop(grab_client_);
-		else shell->reassign(grab_client_);
+		if(grab_client_->lifted())
+			shell->drop(grab_client_);
+		else
+			shell->reassign(grab_client_);
 	}
 	grab_ = Grab::None;
 	grab_client_ = nullptr;
@@ -298,12 +329,12 @@ void Cursor::handle_axis(wlr_pointer_axis_event* ev) {
 	if(owner_->wlr()->pointer_state.button_count == 0)
 		process_motion(ev->time_msec);
 	wlr_seat_pointer_notify_axis(owner_->wlr(),
-								 ev->time_msec,
-								 ev->orientation,
-								 ev->delta,
-								 ev->delta_discrete,
-								 ev->source,
-								 ev->relative_direction);
+	                             ev->time_msec,
+	                             ev->orientation,
+	                             ev->delta,
+	                             ev->delta_discrete,
+	                             ev->source,
+	                             ev->relative_direction);
 }
 
 void Cursor::handle_frame() {
@@ -313,8 +344,8 @@ void Cursor::handle_frame() {
 void Cursor::run_gesture(config::Gesture kind) {
 	auto hit = owner_->hit_test(cursor_->x, cursor_->y);
 	owner_->handle_mousebind(gesture_.mods,
-							 config::gesture_code(kind, gesture_.fingers),
-							 hit.client);
+	                         config::gesture_code(kind, gesture_.fingers),
+	                         hit.client);
 }
 
 void Cursor::handle_swipe_begin(wlr_pointer_swipe_begin_event* ev) {
@@ -325,15 +356,15 @@ void Cursor::handle_swipe_begin(wlr_pointer_swipe_begin_event* ev) {
 
 	for(G k : {G::SwipeLeft, G::SwipeRight, G::SwipeUp, G::SwipeDown})
 		g.captured |=
-			owner_->has_bind(g.mods, config::gesture_code(k, g.fingers));
+		    owner_->has_bind(g.mods, config::gesture_code(k, g.fingers));
 
 	g.ws = owner_->has_bind(
-		g.mods, config::gesture_code(G::SwipeHorizontal, g.fingers));
+	    g.mods, config::gesture_code(G::SwipeHorizontal, g.fingers));
 	g.captured |= g.ws;
 
 	if(!g.captured)
 		wlr_pointer_gestures_v1_send_swipe_begin(
-			owner_->gestures(), owner_->wlr(), ev->time_msec, ev->fingers);
+		    owner_->gestures(), owner_->wlr(), ev->time_msec, ev->fingers);
 }
 
 void Cursor::handle_swipe_update(wlr_pointer_swipe_update_event* ev) {
@@ -345,13 +376,14 @@ void Cursor::handle_swipe_update(wlr_pointer_swipe_update_event* ev) {
 	if(g.ws && !g.dragging && std::max(std::abs(g.dx), std::abs(g.dy)) > 10) {
 		if(std::abs(g.dx) > std::abs(g.dy))
 			g.dragging = owner_->shell()->swipe_begin();
-		else g.ws = false;
+		else
+			g.ws = false;
 	}
 	if(g.dragging) owner_->shell()->swipe_update(g.dx, ev->dx);
 
 	if(!g.captured)
 		wlr_pointer_gestures_v1_send_swipe_update(
-			owner_->gestures(), owner_->wlr(), ev->time_msec, ev->dx, ev->dy);
+		    owner_->gestures(), owner_->wlr(), ev->time_msec, ev->dx, ev->dy);
 }
 
 void Cursor::handle_swipe_end(wlr_pointer_swipe_end_event* ev) {
@@ -365,12 +397,12 @@ void Cursor::handle_swipe_end(wlr_pointer_swipe_end_event* ev) {
 
 	if(!g.captured)
 		return wlr_pointer_gestures_v1_send_swipe_end(
-			owner_->gestures(), owner_->wlr(), ev->time_msec, ev->cancelled);
+		    owner_->gestures(), owner_->wlr(), ev->time_msec, ev->cancelled);
 	const double ax = std::abs(g.dx), ay = std::abs(g.dy);
-	if(ev->cancelled || std::max(ax, ay) < 50) return;	// tune to taste
+	if(ev->cancelled || std::max(ax, ay) < 50) return;  // tune to taste
 	using G = config::Gesture;
 	run_gesture(ax > ay ? (g.dx < 0 ? G::SwipeLeft : G::SwipeRight)
-						: (g.dy < 0 ? G::SwipeUp : G::SwipeDown));
+	                    : (g.dy < 0 ? G::SwipeUp : G::SwipeDown));
 }
 
 void Cursor::handle_pinch_begin(wlr_pointer_pinch_begin_event* ev) {
@@ -380,10 +412,10 @@ void Cursor::handle_pinch_begin(wlr_pointer_pinch_begin_event* ev) {
 	using G = config::Gesture;
 	for(G k : {G::PinchIn, G::PinchOut})
 		g.captured |=
-			owner_->has_bind(g.mods, config::gesture_code(k, g.fingers));
+		    owner_->has_bind(g.mods, config::gesture_code(k, g.fingers));
 	if(!g.captured)
 		wlr_pointer_gestures_v1_send_pinch_begin(
-			owner_->gestures(), owner_->wlr(), ev->time_msec, ev->fingers);
+		    owner_->gestures(), owner_->wlr(), ev->time_msec, ev->fingers);
 }
 
 void Cursor::handle_pinch_update(wlr_pointer_pinch_update_event* ev) {
@@ -392,12 +424,12 @@ void Cursor::handle_pinch_update(wlr_pointer_pinch_update_event* ev) {
 	g.scale = ev->scale;  // already relative to the start
 	if(!g.captured)
 		wlr_pointer_gestures_v1_send_pinch_update(owner_->gestures(),
-												  owner_->wlr(),
-												  ev->time_msec,
-												  ev->dx,
-												  ev->dy,
-												  ev->scale,
-												  ev->rotation);
+		                                          owner_->wlr(),
+		                                          ev->time_msec,
+		                                          ev->dx,
+		                                          ev->dy,
+		                                          ev->scale,
+		                                          ev->rotation);
 }
 
 void Cursor::handle_pinch_end(wlr_pointer_pinch_end_event* ev) {
@@ -405,20 +437,22 @@ void Cursor::handle_pinch_end(wlr_pointer_pinch_end_event* ev) {
 	owner_->activity();
 	if(!g.captured)
 		return wlr_pointer_gestures_v1_send_pinch_end(
-			owner_->gestures(), owner_->wlr(), ev->time_msec, ev->cancelled);
+		    owner_->gestures(), owner_->wlr(), ev->time_msec, ev->cancelled);
 	if(ev->cancelled) return;
-	if(g.scale < 0.8) run_gesture(config::Gesture::PinchIn);
-	else if(g.scale > 1.25) run_gesture(config::Gesture::PinchOut);
+	if(g.scale < 0.8)
+		run_gesture(config::Gesture::PinchIn);
+	else if(g.scale > 1.25)
+		run_gesture(config::Gesture::PinchOut);
 }
 
 void Cursor::handle_hold_begin(wlr_pointer_hold_begin_event* ev) {
 	wlr_pointer_gestures_v1_send_hold_begin(
-		owner_->gestures(), owner_->wlr(), ev->time_msec, ev->fingers);
+	    owner_->gestures(), owner_->wlr(), ev->time_msec, ev->fingers);
 }
 
 void Cursor::handle_hold_end(wlr_pointer_hold_end_event* ev) {
 	wlr_pointer_gestures_v1_send_hold_end(
-		owner_->gestures(), owner_->wlr(), ev->time_msec, ev->cancelled);
+	    owner_->gestures(), owner_->wlr(), ev->time_msec, ev->cancelled);
 }
 
 }  // namespace uwuwm::input

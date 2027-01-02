@@ -29,7 +29,9 @@ way.
 ##   Features
 
 -   **Two layouts:** `dwindle` and `master-stack`, with gaps and smart gaps.
--   **Soft looks:** rounded corners, pastel borders and smooth animations.
+-   **Soft looks:** rounded corners, pastel borders, and animations for
+    opening, closing and moving windows.
+-   **Cursor theming** straight from your config.
 -   **Tiling scratchpads and window rules** to tuck things exactly where they
     belong.
 -   **Lua config** with hot reload, event hooks and LuaLS completion.
@@ -101,6 +103,8 @@ uwu.window({
   rounding = 10,
 })
 
+uwu.cursor("Adwaita", 24)
+
 uwu.layout.default = "dwindle"
 uwu.layout.gap = 8
 
@@ -124,6 +128,7 @@ end
 
 uwu.scratchpad.define("term", { padding = 64, spawn = "wezterm" })
 uwu.bind("super+s", uwu.scratchpad.toggle("term"))
+uwu.bind("super+shift+s", uwu.workspace.move("term")) -- send to scratchpad
 
 uwu.bind("super+shift+h", uwu.client.move("left"))
 uwu.bind("super+shift+l", uwu.client.move("right"))
@@ -134,6 +139,11 @@ uwu.rule({ app_id = "pavucontrol", float = true })
 Binds repeat while held unless you pass `{ repeating = false }`.
 
 The full API is documented in [`assets/meta/uwu.lua`](assets/meta/uwu.lua).
+
+##   Logs
+
+Output goes to `~/.local/state/uwuwm/uwuwm.log` (or under `$XDG_STATE_HOME`).
+The previous run is kept as `uwuwm.log.old`.
 
 ##   IPC
 

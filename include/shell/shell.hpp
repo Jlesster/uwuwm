@@ -3,6 +3,7 @@
 #include <wayland-server-core.h>
 #include "config/config.hpp"
 #include "shell/client.hpp"
+#include "shell/ghost.hpp"
 #include "shell/ipc.hpp"
 #include "shell/layer_surface.hpp"
 #include "shell/monitor.hpp"
@@ -16,7 +17,6 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace uwuwm::input {
@@ -48,8 +48,8 @@ public:
 	};
 
 	static std::unique_ptr<Shell> create(wl_display* display,
-										 wlr_scene_tree* layer,
-										 const config::Config& cfg);
+	                                     wlr_scene_tree* layer,
+	                                     const config::Config& cfg);
 
 	~Shell() {
 		if(resize_timer_) wl_event_source_remove(resize_timer_);
@@ -92,6 +92,7 @@ public:
 	Client* toggle_scratchpad(const std::string& name);
 	void send_to_scratchpad(Client* c, const std::string& name);
 	void release_from_scratchpad(Client* c);
+	void apply_late_rules(Client* c);
 
 	Client* fullscreen_on(wlr_output* output) const;
 
@@ -141,6 +142,11 @@ private:
 		int off = 0;
 		double step = 0;
 	} swipe_;
+
+	struct Closing {
+		std::unique_ptr<Ghost> ghost;
+		Tween tween;
+	};
 
 	const config::Config* cfg_ = nullptr;
 	input::Seat* seat_ = nullptr;
@@ -198,6 +204,7 @@ private:
 	std::vector<std::unique_ptr<Client>> clients_;
 	std::vector<std::unique_ptr<LayerSurface>> layer_surfaces_;
 	std::vector<std::unique_ptr<Monitor>> monitors_;
+	std::vector<Closing> closing_;
 	std::unique_ptr<Ipc> ipc_;
 
 	std::unordered_map<std::string, Pad> pads_;

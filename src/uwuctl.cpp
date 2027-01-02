@@ -40,7 +40,8 @@ std::string ask(const char* path, std::string_view cmd) {
 	if(connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0 &&
 	   send(fd, cmd.data(), cmd.size(), MSG_NOSIGNAL) > 0) {
 		char buf[4096];
-		while((n = read(fd, buf, sizeof(buf))) > 0) reply.append(buf, n);
+		while((n = read(fd, buf, sizeof(buf))) > 0)
+			reply.append(buf, n);
 	}
 	close(fd);
 	return n == 0 ? reply : std::string();
@@ -77,22 +78,23 @@ std::vector<Win> parse(const std::string& reply) {
 		if(line.starts_with('{')) continue;
 		std::istringstream in(line);
 		std::vector<std::string> f;
-		for(std::string s; std::getline(in, s, '\t');) f.push_back(s);
+		for(std::string s; std::getline(in, s, '\t');)
+			f.push_back(s);
 		f.resize(11);
 		auto num = [&f](int i) { return std::atoi(f[i].c_str()); };
 		wins.push_back({f[0],
-						f[1],
-						f[6],
-						f[7],
-						f[8],
-						num(2),
-						num(3),
-						num(4),
-						num(5),
-						f[6].contains('a'),
-						f[6].contains('v'),
-						f[9],
-						f[10]});
+		                f[1],
+		                f[6],
+		                f[7],
+		                f[8],
+		                num(2),
+		                num(3),
+		                num(4),
+		                num(5),
+		                f[6].contains('a'),
+		                f[6].contains('v'),
+		                f[9],
+		                f[10]});
 	}
 	std::ranges::sort(wins, {}, [](const Win& c) {
 		return std::tuple(c.mon, c.ws.size(), c.ws, c.y, c.x);
@@ -118,17 +120,12 @@ std::string clip(const std::string& s, int cols) {
 
 std::string pair(int a, int b, const char* sgr) {
 	return paint(sgr, std::to_string(a)) + paint("2", "x") +
-		   paint(sgr, std::to_string(b));
+	       paint(sgr, std::to_string(b));
 }
 
 std::string flags(const std::string& set) {
 	static constexpr std::pair<char, const char*> kFlags[] = {
-		{'f', "33"},
-		{'F', "31"},
-		{'M', "35"},
-		{'s', "36"},
-		{'x', "34"}
-	   };
+	    {'f', "33"}, {'F', "31"}, {'M', "35"}, {'s', "36"}, {'x', "34"}};
 	std::string out;
 	for(const auto& [ch, sgr] : kFlags)
 		out += set.contains(ch) ? paint(sgr, {&ch, 1}) : paint("1", "-");
@@ -138,9 +135,9 @@ std::string flags(const std::string& set) {
 std::string
 node(const std::string& indent, bool last, const std::string& text) {
 	std::printf("%s%s%s\n",
-				indent.c_str(),
-				paint("2", last ? "└── " : "├── ").c_str(),
-				text.c_str());
+	            indent.c_str(),
+	            paint("2", last ? "└── " : "├── ").c_str(),
+	            text.c_str());
 	return indent + (last ? "    " : paint("2", "│   "));
 }
 
@@ -155,15 +152,15 @@ void print(const std::vector<Win>& wins) {
 		const bool new_mon = i == 0 || wins[i - 1].mon != c.mon;
 		const bool new_ws = new_mon || wins[i - 1].ws != c.ws;
 		const bool last_win = i + 1 == wins.size() ||
-							  wins[i + 1].mon != c.mon ||
-							  wins[i + 1].ws != c.ws;
+		                      wins[i + 1].mon != c.mon ||
+		                      wins[i + 1].ws != c.ws;
 
 		if(new_mon) std::printf("%s\n", paint("1;35", c.mon).c_str());
 		if(new_ws) {
 			const bool last_ws = std::ranges::none_of(
-				wins.begin() + i + 1, wins.end(), [&c](const Win& o) {
-					return o.mon == c.mon && o.ws != c.ws;
-				});
+			    wins.begin() + i + 1, wins.end(), [&c](const Win& o) {
+				    return o.mon == c.mon && o.ws != c.ws;
+			    });
 			ws_indent = node("", last_ws, paint("1;33", c.ws));
 			++spaces;
 		}
@@ -173,31 +170,31 @@ void print(const std::vector<Win>& wins) {
 
 		// 3 tree levels of 4 cells, then "Title: "
 		const std::string title =
-			sized ? clip(c.title, std::max(8, term.ws_col - 19)) : c.title;
+		    sized ? clip(c.title, std::max(8, term.ws_col - 19)) : c.title;
 		const std::string set = flags(c.flags);
 
 		const std::string initial =
-			sized ? clip(c.initial_title, std::max(8, term.ws_col - 27))
-				  : c.initial_title;
+		    sized ? clip(c.initial_title, std::max(8, term.ws_col - 27))
+			      : c.initial_title;
 
 		node(win_indent, false, paint("2", "Title: ") + title);
 		node(win_indent, false, paint("2", "App Id: ") + c.app);
 		node(win_indent, false, paint("2", "Initial Title: ") + initial);
 		node(win_indent, false, paint("2", "Initial App Id: ") + c.initial_app);
 		node(
-			win_indent, false, paint("2", "Position: ") + pair(c.x, c.y, "34"));
+		    win_indent, false, paint("2", "Position: ") + pair(c.x, c.y, "34"));
 		node(win_indent,
-			 set.empty(),
-			 paint("2", "Size: ") + pair(c.w, c.h, "32"));
+		     set.empty(),
+		     paint("2", "Size: ") + pair(c.w, c.h, "32"));
 		if(!set.empty()) node(win_indent, true, paint("2", "Flags: ") + set);
 	}
 
 	std::printf("\n%s %zu client%s across %zu workspace%s\n",
-				paint("1;32", ">").c_str(),
-				wins.size(),
-				wins.size() == 1 ? "" : "s",
-				spaces,
-				spaces == 1 ? "" : "s");
+	            paint("1;32", ">").c_str(),
+	            wins.size(),
+	            wins.size() == 1 ? "" : "s",
+	            spaces,
+	            spaces == 1 ? "" : "s");
 }
 
 }  // namespace
@@ -213,7 +210,7 @@ int main(int argc, char** argv) {
 	const std::string reply = request("clients\n");
 	if(reply.empty()) {
 		std::fputs("uwuctl: no reply (is $UWUWM_SOCK a running uwuwm?)\n",
-				   stderr);
+		           stderr);
 		return 1;
 	}
 	print(parse(reply));

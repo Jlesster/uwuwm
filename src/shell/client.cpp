@@ -37,28 +37,171 @@ void Client::init_borders() {
 void Client::set_geometry(Rect r, bool animate) {
 	settle();
 	if(fullscreen_) return;
-	if(maximized_ && max_area_.w > 0) r = max_area_;
-	else if(floating_) r = fit(r);
+	if(maximized_ && max_area_.w > 0)
+		r = max_area_;
+	else if(floating_)
+		r = fit(r);
 	box_ = r;
 
 	const int b = border_width();
-	next_ = {
-		r.x + b, r.y + b, std::max(1, r.w - 2 * b), std::max(1, r.h - 2 * b)};
+	stage(
+	    {r.x + b, r.y + b, std::max(1, r.w - 2 * b), std::max(1, r.h - 2 * b)},
+	    animate);
+}
+
+void Client::stage(const Rect& r, bool animate) {
+	next_ = r;
 	next_animate_ = animate;
 
 	if(!mapped_ || !monitor_ || !tree_->node.enabled || inner_w_ <= 0) {
 		held_ = false;
 		return apply(next_, animate);
 	}
-	request_size(next_.w, next_.h);
+
+	const bool showing = snap_ && snap_->node.enabled;
+	if(animate && !held_ && !showing && (r.w != inner_w_ || r.h != inner_h_))
+		take_snapshot();
+	request_size(r.w, r.h);
 	held_ = true;
 	owner_->hold_resize(this);
+}
+
+void Client::take_snapshot() {
+	drop_snapshot();
+	if(!content_) return;
+	snap_ = wlr_scene_tree_create(tree_);
+	if(!snap_) return;
+	snap_w_ = inner_w_;
+	snap_h_ = inner_h_;
+	wlr_scene_node_for_each_buffer(&content_->node, snapshot_buffer, this);
+	if(wl_list_empty(&snap_->children)) return drop_snapshot();
+	wlr_scene_node_place_below(&snap_->node, &content_->node);
+}
+
+void Client::set_content_opacity(float a) {
+	if(!content_) return;
+	wlr_scene_node_for_each_buffer(
+	    &content_->node,
+	    [](wlr_scene_buffer* buf, int, int, void* d) {
+		    wlr_scene_buffer_set_opacity(buf, *static_cast<float*>(d));
+	    },
+	    &a);
+}
+
+void Client::snapshot_buffer(wlr_scene_buffer* buf, int x, int y, void* data) {
+	auto* c = static_cast<Client*>(data);
+	auto* s = wlr_scene_surface_try_from_buffer(buf);
+	if(!s || !s->surface->buffer) return;
+	auto* copy = wlr_scene_buffer_create(c->snap_, &s->surface->buffer->base);
+	if(!copy) return;
+
+	const int w =
+	    buf->dst_width > 0 ? buf->dst_width : s->surface->current.width;
+	const int h =
+	    buf->dst_height > 0 ? buf->dst_height : s->surface->current.height;
+	wlr_scene_buffer_set_source_box(copy, &buf->src_box);
+	wlr_scene_buffer_set_transform(copy, buf->transform);
+	copy->point_accepts_input = [](wlr_scene_buffer*, double*, double*) {
+		return false;
+	};
+	wlr_scene_node_set_position(&copy->node, x, y);
+	wlr_scene_buffer_set_dest_size(copy, w, h);
+}
+
+std::unique_ptr<Ghost> Client::make_ghost() {
+	if(!content_ || inner_w_ <= 0) return nullptr;
+	auto g = std::make_unique<Ghost>(
+	    &tree_->node,
+	    inner_w_,
+	    inner_h_,
+	    border_width(),
+	    owner_->seat()->focused() == this ? border_focused_ : border_unfocused_,
+	    radii_);
+	wlr_scene_node_for_each_buffer(
+	    &content_->node,
+	    [](wlr_scene_buffer* buf, int x, int y, void* d) {
+		    static_cast<Ghost*>(d)->add(buf, x, y);
+	    },
+	    g.get());
+	if(g->empty()) return nullptr;
+	g->pose(1);
+	return g;
+}
+
+// hides the live window while its tree stays enabled and focusable
+void Client::show_body(bool on) {
+	if(content_) wlr_scene_node_set_enabled(&content_->node, on);
+	if(border_) wlr_scene_node_set_enabled(&border_->node, on);
+}
+
+void Client::set_covered(bool covered) {
+	const config::Config& cfg = owner_->config();
+	const bool changed = covered != covered_;
+	covered_ = covered;
+
+	if(!cfg.anim_enabled || cfg.anim_duration <= 0) {
+		ghost_.reset();
+	} else if(changed) {
+		if(!ghost_ && (!covered || tree_->node.enabled)) {
+			ghost_ = make_ghost();
+			if(ghost_) {
+				fade_ = {};
+				fade_.value = covered ? 1.0f : 0.0f;
+				ghost_->pose(fade_.value);
+			}
+		}
+		if(ghost_) fade_.aim(covered ? 0.0f : 1.0f);
+	}
+
+	wlr_scene_node_set_enabled(&tree_->node, !covered);
+	show_body(!ghost_);
+	if(ghost_ && monitor_) wlr_output_schedule_frame(monitor_->output);
+}
+
+bool Client::tick_fade(std::chrono::steady_clock::time_point now,
+                       bool blocked) {
+	if(!ghost_) return false;
+	const bool running = fade_.step(now, owner_->config(), blocked);
+	ghost_->pose(fade_.value);
+	if(!running) {
+		ghost_.reset();
+		show_body(true);
+	}
+	return running;
+}
+
+static void enable_subtree(wlr_scene_node* node) {
+	wlr_scene_node_set_enabled(node, true);
+	if(node->type != WLR_SCENE_NODE_TREE) return;
+	wlr_scene_tree* tree = wlr_scene_tree_from_node(node);
+	wlr_scene_node* child;
+	wl_list_for_each(child, &tree->children, link) enable_subtree(child);
+}
+
+std::unique_ptr<Ghost> Client::close_ghost(Tween& t) {
+	if(covered_ || !tree_->node.enabled) return nullptr;
+	if(!ghost_) {
+		if(content_) enable_subtree(&content_->node);
+		wlr_scene_node_raise_to_top(&tree_->node);
+		ghost_ = make_ghost();
+		fade_ = {};
+		if(content_) wlr_scene_node_set_enabled(&content_->node, false);
+	}
+	t = fade_;
+	t.aim(0.0f);
+	return std::move(ghost_);
+}
+
+void Client::reset_fade() {
+	ghost_.reset();
+	covered_ = false;
+	show_body(true);
 }
 
 void Client::release() {
 	if(!held_) return;
 	held_ = false;
-	if(mapped_ && !fullscreen_) apply(next_, next_animate_);
+	if(mapped_) apply(next_, next_animate_);
 }
 
 void Client::apply(const Rect& r, bool animate) {
@@ -66,41 +209,18 @@ void Client::apply(const Rect& r, bool animate) {
 	inner_w_ = r.w;
 	inner_h_ = r.h;
 	configure(r.x, r.y, r.w, r.h);
-	if(!animate) anim_.active = false;
-	paint();
-	if(animate) start_animation(from, r);
+	if(animate)
+		start_animation(from, r);
+	else
+		anim_.active = false;
+	if(!anim_.active) paint();
 }
-
-namespace {
-
-struct Scale {
-	wlr_surface* root;
-	wlr_box clip;
-	int ox, oy;
-	float sx, sy;
-};
-
-void scale_buffer(wlr_scene_buffer* buf, int x, int y, void* data) {
-	const auto& o = *static_cast<Scale*>(data);
-	auto* s = wlr_scene_surface_try_from_buffer(buf);
-	if(!s || wlr_surface_get_root_surface(s->surface) != o.root) return;
-
-	const int w = s->surface->current.width;
-	const int h = s->surface->current.height;
-
-	if(w > 0 || h > 0)
-		wlr_scene_buffer_set_dest_size(
-			buf,
-			std::max(1, static_cast<int>(std::lround(w * o.sx))),
-			std::max(1, static_cast<int>(std::lround(h * o.sy))));
-}
-
-}  // namespace
 
 void Client::paint() {
 	int w = inner_w_, h = inner_h_;
 	const int b = border_width();
-	if(floating_ && !maximized_ && !fullscreen_ && !anim_.active && content_) {
+	if(floating_ && !maximized_ && !fullscreen_ && !anim_.active && !held_ &&
+	   content_) {
 		const wlr_box size = committed_size();
 		if(size.width > 0) w = std::min(w, size.width);
 		if(size.height > 0) h = std::min(h, size.height);
@@ -109,64 +229,52 @@ void Client::paint() {
 	const int max_r = std::min(w, h) / 2;
 	auto lim = [max_r](int v) { return std::min(v, max_r); };
 	const fx_corner_radii r = fullscreen_
-								  ? corner_radii_none()
-								  : corner_radii_new(lim(radii_.top_left),
-													 lim(radii_.top_right),
-													 lim(radii_.bottom_right),
-													 lim(radii_.bottom_left));
+	                              ? corner_radii_none()
+	                              : corner_radii_new(lim(radii_.top_left),
+	                                                 lim(radii_.top_right),
+	                                                 lim(radii_.bottom_right),
+	                                                 lim(radii_.bottom_left));
 
 	if(border_) {
 		auto outer = [b](int v) { return v ? v + b : 0; };
 		wlr_scene_rect_set_size(border_, w + 2 * b, h + 2 * b);
 		wlr_scene_node_set_position(&border_->node, -b, -b);
 		wlr_scene_rect_set_corner_radii(border_,
-										corner_radii_new(outer(r.top_left),
-														 outer(r.top_right),
-														 outer(r.bottom_right),
-														 outer(r.bottom_left)));
-		wlr_scene_rect_set_clipped_region(border_,
-										  {
-											  {b, b, w, h},
-												 r
-		  });
+		                                corner_radii_new(outer(r.top_left),
+		                                                 outer(r.top_right),
+		                                                 outer(r.bottom_right),
+		                                                 outer(r.bottom_left)));
+		wlr_scene_rect_set_clipped_region(border_, {{b, b, w, h}, r});
 		if(content_)
 			wlr_scene_node_place_above(&border_->node, &content_->node);
 	}
 	if(content_) {
-		wlr_box clip = clip_box();
-		if(anim_.active) {
-			const wlr_box size = committed_size();
-			if(size.width > 0 && size.height > 0) {
-				clip.width = size.width;
-				clip.height = size.height;
-			}
-		} else {
-			clip.width = w;
-			clip.height = h;
-		}
-
 		const int u = std::min(b, 1);
 		auto grow = [u](int v) { return v ? v + u : 0; };
+		const fx_corner_radii cr = corner_radii_new(grow(r.top_left),
+		                                            grow(r.top_right),
+		                                            grow(r.bottom_right),
+		                                            grow(r.bottom_left));
 		wlr_scene_tree_set_clip(content_,
-								{
-									{-content_->node.x - u,
-									 -content_->node.y - u,
-									 w + 2 * u,
-									 h + 2 * u},
-									corner_radii_new(grow(r.top_left),
-													 grow(r.top_right),
-													 grow(r.bottom_right),
-													 grow(r.bottom_left))
-		 });
+		                        {{-content_->node.x - u,
+		                          -content_->node.y - u,
+		                          w + 2 * u,
+		                          h + 2 * u},
+		                         cr});
 
-		Scale o{surface(),
-				clip,
-				content_->node.x,
-				content_->node.y,
-				float(w) / clip.width,
-				float(h) / clip.height};
+		if(!snap_) return;
+		if(!held_ && !anim_.active) return drop_snapshot();
 
-		wlr_scene_node_for_each_buffer(&content_->node, scale_buffer, &o);
+		auto gap = [w, h](int cw, int ch) {
+			return w * h - std::min(w, cw) * std::min(h, ch);
+		};
+		const wlr_box size = committed_size();
+		const bool live =
+		    !held_ && gap(size.width, size.height) <= gap(snap_w_, snap_h_);
+
+		set_content_opacity(live ? 1.0f : 0.0f);
+		wlr_scene_node_set_enabled(&snap_->node, !live);
+		wlr_scene_tree_set_clip(snap_, {{-u, -u, w + 2 * u, h + 2 * u}, cr});
 	}
 }
 
@@ -208,9 +316,9 @@ bool Client::tick_animation(std::chrono::steady_clock::time_point now) {
 	const Rect &a = anim_.from, &b = anim_.to;
 	int x = mix(a.x, b.x), y = mix(a.y, b.y);
 	show({x,
-		  y,
-		  std::max(1, mix(a.x + a.w, b.x + b.w) - x),
-		  std::max(1, mix(a.y + a.h, b.y + b.h) - y)});
+	      y,
+	      std::max(1, mix(a.x + a.w, b.x + b.w) - x),
+	      std::max(1, mix(a.y + a.h, b.y + b.h) - y)});
 	if(!anim_.active) settle();
 	return anim_.active;
 }
@@ -219,10 +327,10 @@ void Client::set_monitor(Monitor* m) {
 	if(task && m != monitor_) {
 		if(monitor_)
 			wlr_foreign_toplevel_handle_v1_output_leave(task->handle,
-														monitor_->output);
+			                                            monitor_->output);
 		if(m)
 			wlr_foreign_toplevel_handle_v1_output_enter(task->handle,
-														m->output);
+			                                            m->output);
 	}
 	monitor_ = m;
 }
@@ -245,12 +353,10 @@ void Client::glide(int dx, bool leave, const Rect& full) {
 		return;
 	}
 	leaving_ = leave;  // settle() hides it when the animation ends
-	anim_ = {
-		drawn(),
-		{home_.x + dx, home_.y, home_.w, home_.h},
-		std::chrono::steady_clock::now(),
-		true
-	};
+	anim_ = {drawn(),
+	         {home_.x + dx, home_.y, home_.w, home_.h},
+	         std::chrono::steady_clock::now(),
+	         true};
 }
 
 void Client::slide_in(int dx, int dy) {
@@ -273,17 +379,15 @@ void Client::slide_out(int dx, int dy) {
 
 	home_ = rest();
 	leaving_ = true;
-	anim_ = {
-		drawn(),
-		{home_.x + dx, home_.y + dy, home_.w, home_.h},
-		std::chrono::steady_clock::now(),
-		true
-	};
+	anim_ = {drawn(),
+	         {home_.x + dx, home_.y + dy, home_.w, home_.h},
+	         std::chrono::steady_clock::now(),
+	         true};
 }
 
 std::unique_ptr<Client> XdgClient::create(Shell* owner,
-										  wlr_xdg_toplevel* toplevel,
-										  wlr_scene_tree* parent) {
+                                          wlr_xdg_toplevel* toplevel,
+                                          wlr_scene_tree* parent) {
 	std::unique_ptr<XdgClient> c(new XdgClient(owner, toplevel));
 	if(!c->init_tree(parent)) return nullptr;
 
@@ -303,13 +407,13 @@ std::unique_ptr<Client> XdgClient::create(Shell* owner,
 	c->unmap_.connect(&surf->events.unmap, x, &XdgClient::handle_unmap);
 	c->commit_.connect(&surf->events.commit, x, &XdgClient::handle_commit);
 	c->destroy_.connect(&toplevel->events.destroy,
-						[x](void*) { x->owner_->client_destroyed(x); });
+	                    [x](void*) { x->owner_->client_destroyed(x); });
 	c->request_maximize_.connect(&toplevel->events.request_maximize, refresh);
 	c->request_minimize_.connect(&toplevel->events.request_minimize, refresh);
 	c->request_fullscreen_.connect(
-		&toplevel->events.request_fullscreen, [x](void*) {
-			x->owner_->set_fullscreen(x, x->toplevel_->requested.fullscreen);
-		});
+	    &toplevel->events.request_fullscreen, [x](void*) {
+		    x->owner_->set_fullscreen(x, x->toplevel_->requested.fullscreen);
+	    });
 	c->request_move_.connect(&toplevel->events.request_move, [x](void* d) {
 		auto* ev = static_cast<wlr_xdg_toplevel_move_event*>(d);
 		x->owner_->seat()->begin_move(x, ev->serial);
@@ -327,7 +431,7 @@ std::unique_ptr<Client> XdgClient::create(Shell* owner,
 void XdgClient::set_decoration(wlr_xdg_toplevel_decoration_v1* deco) {
 	decoration_ = deco;
 	decoration_mode_.connect(&deco->events.request_mode,
-							 [this](void*) { apply_decoration_mode(); });
+	                         [this](void*) { apply_decoration_mode(); });
 	decoration_destroy_.connect(&deco->events.destroy, [this](void*) {
 		decoration_mode_.disconnect();
 		decoration_destroy_.disconnect();
@@ -339,9 +443,9 @@ void XdgClient::set_decoration(wlr_xdg_toplevel_decoration_v1* deco) {
 void XdgClient::apply_decoration_mode() {
 	if(!decoration_ || !toplevel_->base->initialized) return;
 	wlr_xdg_toplevel_decoration_v1_set_mode(
-		decoration_,
-		owner_->config().client_decorations
-			? WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
+	    decoration_,
+	    owner_->config().client_decorations
+	        ? WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
 			: WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
 }
 
@@ -363,23 +467,23 @@ void XdgClient::handle_commit() {
 
 		if(version >= kCapabilitiesSince)
 			wlr_xdg_toplevel_set_wm_capabilities(
-				toplevel_,
-				WLR_XDG_TOPLEVEL_WM_CAPABILITIES_MAXIMIZE |
-					WLR_XDG_TOPLEVEL_WM_CAPABILITIES_FULLSCREEN);
+			    toplevel_,
+			    WLR_XDG_TOPLEVEL_WM_CAPABILITIES_MAXIMIZE |
+			        WLR_XDG_TOPLEVEL_WM_CAPABILITIES_FULLSCREEN);
 
 		Monitor* m = owner_->active_monitor();
 		if(m && version >= kBoundsSince) {
 			const int b2 = 2 * owner_->config().border_width;
 			wlr_xdg_toplevel_set_bounds(toplevel_,
-										std::max(1, m->usable.w - b2),
-										std::max(1, m->usable.h - b2));
+			                            std::max(1, m->usable.w - b2),
+			                            std::max(1, m->usable.h - b2));
 		}
 
 		if(fullscreen_) wlr_xdg_toplevel_set_fullscreen(toplevel_, true);
 
 		wlr_xdg_toplevel_set_tiled(toplevel_,
-								   WLR_EDGE_TOP | WLR_EDGE_BOTTOM |
-									   WLR_EDGE_LEFT | WLR_EDGE_RIGHT);
+		                           WLR_EDGE_TOP | WLR_EDGE_BOTTOM |
+		                               WLR_EDGE_LEFT | WLR_EDGE_RIGHT);
 
 		wlr_xdg_toplevel_set_size(toplevel_, 0, 0);
 		apply_decoration_mode();

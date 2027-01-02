@@ -1,0 +1,55 @@
+#!/bin/sh
+# usage: uwuwm-session start|env|stop [VAR...]
+
+action=${1:?usage: uwuwm-session start|env|stop [VAR...]}
+shift
+hook=${XDG_CONFIG_HOME:-$HOME/.config}/uwuwm/session
+
+has() { command -v "$1" >/dev/null 2>&1; }
+booted_systemd() { [ -d /run/systemd/system ] && has systemctl; }
+
+export_env() {
+	if booted_systemd; then
+		dbus-update-activation-environment --systemd "$@"
+		return
+	fi
+	has dbus-update-activation-environment &&
+		dbus-update-activation-environment "$@"
+	has dinitctl || return 0
+	for var; do
+		printenv "$var" >/dev/null && dinitctl --user setenv "$var"
+	done
+}
+
+service() {
+	if booted_systemd; then
+		systemctl --user "$1" uwuwm-session.target
+	elif has dinitctl; then
+		dinitctl --user "$1" uwuwm-session
+	elif has rc-service && rc-service --user -e uwuwm-session; then
+		rc-service --user uwuwm-session "$1"
+	fi
+}
+
+run_hook() {
+	[ ! -x "$hook" ] || "$hook" "$action"
+}
+
+case $action in
+start)
+	run_hook
+	export_env "$@"
+	service start
+	;;
+env)
+	export_env "$@"
+	;;
+stop)
+	run_hook
+	service stop
+	;;
+*)
+	echo "uwuwm-session: unknown action: $action" >&2
+	exit 1
+	;;
+esac

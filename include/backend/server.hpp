@@ -38,8 +38,9 @@ private:
 	void handle_new_inhibitor(wlr_idle_inhibitor_v1* wlr);
 	void handle_set_power_mode(wlr_output_power_v1_set_mode_event* ev);
 	void handle_xwayland_ready();
+	void set_xwayland_cursor();
 	void handle_capture_request(
-		wlr_ext_foreign_toplevel_image_capture_source_manager_v1_request* req);
+	    wlr_ext_foreign_toplevel_image_capture_source_manager_v1_request* req);
 	static int handle_render_timer(void* data);
 	static int flush_events(void* data);
 	static void render(Output& out);

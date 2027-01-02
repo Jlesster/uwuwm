@@ -54,10 +54,11 @@ uwu.workspace = {}
 ---@return uwu.Callback
 function uwu.workspace.focus(n) end
 
----@param n integer 1-based
+---Move a window to a workspace or a scratchpad.
+---@param target integer|string 1-based workspace number, or a scratchpad name
 ---@param id? integer leave out for the bind's window
 ---@return uwu.Callback
-function uwu.workspace.move(n, id) end
+function uwu.workspace.move(target, id) end
 
 ---@return integer # 1-based
 function uwu.workspace.current() end
@@ -119,6 +120,11 @@ function uwu.autostart(cmd) end
 ---@param name string
 ---@param value string
 function uwu.env(name, value) end
+
+---Set the cursor theme and size. Size is 1 to 512, default 24
+---@param theme string
+---@param size? integer
+function uwu.cursor(theme, size) end
 
 ---@alias uwu.WindowEvent "window_open"|"window_close"|"window_focus"
 
@@ -279,11 +285,6 @@ function uwu.scratchpad.define(name, opts) end
 ---@param name string
 ---@return uwu.Callback
 function uwu.scratchpad.toggle(name) end
-
----@param name string
----@param id? integer
----@return uwu.Callback
-function uwu.scratchpad.send(name, id) end
 
 ---@param id? integer
 ---@return uwu.Callback

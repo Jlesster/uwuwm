@@ -6,14 +6,14 @@
 #include "wayland/wayland_headers.hpp"
 
 #include <memory>
+#include <string>
 
 namespace uwuwm::input {
 class Seat;
 
 class Cursor {
 public:
-	static std::unique_ptr<Cursor> create(Seat* owner,
-										  wlr_output_layout* layout);
+	static std::unique_ptr<Cursor> create(Seat* owner, wlr_output_layout* layout);
 	~Cursor();
 
 	Cursor(const Cursor&) = delete;
@@ -23,6 +23,8 @@ public:
 	void process_motion(uint32_t time);
 	void refresh_pointer();
 	void flush_resize(bool force = false);
+
+	void set_theme(const std::string& theme, int size);
 
 	void set_surface(wlr_surface* s, int32_t hx, int32_t hy) {
 		wlr_cursor_set_surface(cursor_, s, hx, hy);
@@ -69,6 +71,9 @@ private:
 	void handle_pinch_end(wlr_pointer_pinch_end_event* ev);
 	void handle_hold_begin(wlr_pointer_hold_begin_event* ev);
 	void handle_hold_end(wlr_pointer_hold_end_event* ev);
+
+	std::string theme_;
+	int size_ = 24;
 
 	Seat* owner_ = nullptr;
 	wlr_cursor* cursor_ = nullptr;
